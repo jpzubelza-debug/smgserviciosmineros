@@ -21,6 +21,8 @@ import re
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
 
+import personal_funciones
+
 MODULO = "operaciones"
 PANEL = "tarja_general"
 ACCIONES = ("consultar", "cargar", "editar_horas", "configurar")
@@ -143,6 +145,19 @@ DDL = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_tarja_historial_dia ON tarja_historial (legajo, fecha, id)",
+    # Rol con el que trabaja el operador (uno de sus roles de Personal), por turno: rige desde el primer día del turno
+    # (`desde`) y queda precargado para los turnos siguientes hasta la próxima fila (ver rol_en / asignar_rol).
+    """
+    CREATE TABLE IF NOT EXISTS tarja_roles (
+        legajo TEXT NOT NULL,
+        desde TEXT NOT NULL,
+        funcion_id INTEGER NOT NULL,
+        actualizado_por TEXT, actualizado_en TEXT,
+        PRIMARY KEY (legajo, desde),
+        FOREIGN KEY (legajo) REFERENCES personal (legajo) ON UPDATE CASCADE ON DELETE CASCADE,
+        FOREIGN KEY (funcion_id) REFERENCES personal_funciones (id) ON DELETE RESTRICT
+    )
+    """,
 )
 
 
@@ -347,7 +362,22 @@ def _operadores_activos(conn, legajos=None):
             return []
         sql += f" AND legajo IN ({','.join('?' * len(legajos))})"
         params = legajos
-    return _filas(conn, sql + " ORDER BY nombre", params)
+    ops = _filas(conn, sql + " ORDER BY nombre", params)
+    # funciones = roles que puede cumplir (Personal); funcion = esos roles juntos ("Chofer, Pala Cargadora"), None = sin rol.
+    # roles = rol elegido en la tarja, por turno: [{desde, funcion_id, nombre}] ordenado por fecha (ver rol_en).
+    lista = [o["legajo"] for o in ops]
+    funciones = personal_funciones.por_legajo(conn, lista)
+    roles = {}
+    if lista:
+        for r in _filas(conn, f"""SELECT r.legajo, r.desde, r.funcion_id, f.nombre FROM tarja_roles r
+                                  JOIN personal_funciones f ON f.id = r.funcion_id
+                                  WHERE r.legajo IN ({','.join('?' * len(lista))}) ORDER BY r.desde""", lista):
+            roles.setdefault(r["legajo"], []).append({"desde": r["desde"], "funcion_id": r["funcion_id"], "nombre": r["nombre"]})
+    for o in ops:
+        o["funciones"] = funciones.get(str(o["legajo"]), [])
+        o["funcion"] = personal_funciones.texto(o["funciones"])
+        o["roles"] = roles.get(o["legajo"], [])
+    return ops
 
 
 def _legajo_orden(legajo):
@@ -554,6 +584,54 @@ def editar_registro(conn, datos, usuario, periodo=None):
     if periodo:
         salida["operadores"] = grilla(conn, *periodo, [legajo])["operadores"]
     return salida
+
+
+def inicio_turno(conn, legajo, fecha):
+    """Primer día del turno que incluye `fecha`: días seguidos hacia atrás con el mismo centro de costo. None si ese día
+    no está cargado con un centro de costo."""
+    filas = _filas(conn, """SELECT fecha, centro_costo_id FROM tarja_registros WHERE legajo = ? AND fecha <= ?
+                            ORDER BY fecha DESC LIMIT 400""", (legajo, fecha))
+    if not filas or filas[0]["fecha"] != fecha or filas[0]["centro_costo_id"] is None:
+        return None
+    cc, inicio = filas[0]["centro_costo_id"], date.fromisoformat(fecha)
+    for f in filas[1:]:
+        d = date.fromisoformat(f["fecha"])
+        if d != inicio - timedelta(days=1) or f["centro_costo_id"] != cc:
+            break
+        inicio = d
+    return inicio.isoformat()
+
+
+def asignar_rol(conn, datos, usuario):
+    """Elige con qué rol trabaja el operador en el turno que incluye `fecha` (uno de sus roles de Personal). Rige desde el
+    primer día del turno y queda para los turnos siguientes hasta que se elija otro. funcion_id vacío = quita la elección
+    de ese turno (vuelve a heredar la del turno anterior)."""
+    datos = datos or {}
+    legajo, fecha = _texto(datos.get("legajo")), _fecha(datos.get("fecha")).isoformat()
+    if not _fila(conn, "SELECT 1 FROM personal WHERE legajo = ?", (legajo,)):
+        _err("NO_EXISTE", "Operador no encontrado.")
+    desde = inicio_turno(conn, legajo, fecha)
+    if not desde:
+        _err("VALIDACION", "Ese día el operador no está cargado en un centro de costo: el rol se elige para un turno en obra.")
+    anterior = _fila(conn, "SELECT funcion_id FROM tarja_roles WHERE legajo = ? AND desde = ?", (legajo, desde))
+    valor = datos.get("funcion_id")
+    if valor in (None, "", 0, "0"):
+        conn.execute("DELETE FROM tarja_roles WHERE legajo = ? AND desde = ?", (legajo, desde))
+        nuevo = None
+    else:
+        try:
+            fid = int(valor)
+        except (TypeError, ValueError):
+            _err("VALIDACION", "Rol inválido.")
+        if not _fila(conn, "SELECT 1 FROM personal_funcion_asignaciones WHERE legajo = ? AND funcion_id = ?", (legajo, fid)):
+            _err("VALIDACION", "Ese rol no está entre los roles del operador (se cargan en Personal).")
+        conn.execute("""INSERT INTO tarja_roles (legajo, desde, funcion_id, actualizado_por, actualizado_en) VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(legajo, desde) DO UPDATE SET funcion_id = excluded.funcion_id,
+                        actualizado_por = excluded.actualizado_por, actualizado_en = excluded.actualizado_en""",
+                     (legajo, desde, fid, usuario, _ahora()))
+        nuevo = {"funcion_id": fid}
+    historial_evento(conn, legajo, desde, "rol_turno", dict(anterior) if anterior else None, nuevo, usuario)
+    return {"legajo": legajo, "desde": desde, "funcion_id": nuevo and nuevo["funcion_id"]}
 
 
 def cambiar_regimen(conn, legajo, regimen, usuario):

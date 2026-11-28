@@ -2420,6 +2420,7 @@ def init_sqlite():
                 migrar_verificacion_certificados(conn)
                 migrar_facturacion(conn)
                 migrar_actas_medicion(conn)
+                migrar_personal_funciones(conn)
                 migrar_tarja(conn)
                 migrar_vehiculos_activo(conn)
                 migrar_mantenimiento(conn)
@@ -2533,9 +2534,13 @@ def obtener_personal_data():
             """
         ).fetchall()
         habilitaciones = obtener_habilitaciones_por_legajo(conn)
+        funciones = personal_funciones.por_legajo(conn)
     personal = [dict(r) for r in rows]
     for persona in personal:
         persona["habilitaciones"] = habilitaciones.get(str(persona["legajo"]), {})
+        # Funciones / roles (puede tener varios): lista [{id, nombre}] y texto "Chofer, Pala Cargadora" (None = sin rol).
+        persona["funciones"] = funciones.get(str(persona["legajo"]), [])
+        persona["funcion"] = personal_funciones.texto(persona["funciones"])
     return personal
 
 
@@ -3085,6 +3090,8 @@ def reconciliar_gestion_operativa_cerradas(conn):
 from facturacion import migrar_facturacion  # noqa: E402  (tablas fac_*; ver facturacion.py)
 from actas_medicion import migrar as migrar_actas_medicion  # noqa: E402  (tablas am_mediciones*; ver actas_medicion.py)
 from tarja import migrar as migrar_tarja  # noqa: E402  (tablas tarja_*; ver tarja.py)
+import personal_funciones  # noqa: E402  (catálogo Función / Rol del personal)
+from personal_funciones import migrar as migrar_personal_funciones  # noqa: E402
 from mantenimiento import migrar as migrar_mantenimiento  # noqa: E402  (tablas mt_*; ver mantenimiento.py)
 
 init_sqlite()
@@ -12355,6 +12362,8 @@ _TABLAS_REFERENCIAN_LEGAJO = [
     ("auditoria", "usuario"),
     ("tarja_registros", "legajo"),
     ("tarja_historial", "legajo"),
+    ("personal_funcion_asignaciones", "legajo"),
+    ("tarja_roles", "legajo"),
     ("mt_novedades", "legajo_reporta"),
     ("mt_novedad_confirmaciones", "legajo"),
     ("mt_ot_mecanicos", "legajo"),
@@ -12369,8 +12378,13 @@ def _tabla_existe(conn, nombre_tabla):
     ).fetchone() is not None
 
 
+def _usuario_o_none(request: Request):
+    perfil = _usuario_autenticado(request)
+    return (perfil or {}).get("usuario")
+
+
 @app.post("/personal")
-def crear_personal(data: dict):
+def crear_personal(data: dict, request: Request):
     legajo = str(data.get("legajo", "")).strip()
     if not legajo:
         return {"error": "El legajo es obligatorio"}
@@ -12378,6 +12392,11 @@ def crear_personal(data: dict):
     with get_sqlite_connection() as conn:
         if _buscar_legajo_duplicado(conn, legajo) is not None:
             return {"error": "El legajo ya existe"}
+        data.pop("funcion_id", None)
+        try:
+            funciones_ids = personal_funciones.validar_ids(conn, data.pop("funciones", None))
+        except personal_funciones.FuncionError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.mensaje)
 
         conn.execute(
             """
@@ -12402,13 +12421,14 @@ def crear_personal(data: dict):
                 json.dumps(data, ensure_ascii=False),
             ),
         )
+        personal_funciones.asignar(conn, legajo, funciones_ids, _usuario_o_none(request))
         conn.commit()
 
     return {"mensaje": "Empleado agregado"}
 
 
 @app.put("/personal/{legajo}")
-def actualizar_personal(legajo: str, data: dict):
+def actualizar_personal(legajo: str, data: dict, request: Request):
     with get_sqlite_connection() as conn:
         row = conn.execute("SELECT raw_json FROM personal WHERE legajo = ?", (str(legajo),)).fetchone()
         if row is None:
@@ -12420,6 +12440,16 @@ def actualizar_personal(legajo: str, data: dict):
         except Exception:
             base_data = {}
 
+        # Las funciones / roles van en personal_funcion_asignaciones, no en raw_json. Sin la clave "funciones" no se tocan.
+        data.pop("funcion_id", None)
+        if "funciones" in data:
+            try:
+                funciones_ids = personal_funciones.validar_ids(conn, data.pop("funciones"))
+            except personal_funciones.FuncionError as exc:
+                raise HTTPException(status_code=exc.status, detail=exc.mensaje)
+            personal_funciones.asignar(conn, legajo, funciones_ids, _usuario_o_none(request))
+        base_data.pop("funcion_id", None)
+        base_data.pop("funciones", None)
         base_data.update(data)
 
         conn.execute(
@@ -12498,6 +12528,38 @@ def corregir_legajo_personal(legajo: str, request: Request, data: dict):
             conn.execute("PRAGMA foreign_keys = ON")
 
     return {"mensaje": "Legajo corregido correctamente", "legajo_anterior": legajo_actual, "legajo_nuevo": nuevo_legajo}
+
+
+# -------- PERSONAL › Funciones / roles (catálogo editable; ver personal_funciones.py) --------
+def _funciones_ejecutar(operacion, escritura=True):
+    try:
+        with get_sqlite_connection() as conn:
+            resultado = operacion(conn)
+            if escritura:
+                conn.commit()
+            return resultado
+    except personal_funciones.FuncionError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.mensaje)
+
+
+@app.get("/personal/funciones")
+def listar_funciones_personal(request: Request):
+    _requiere_panel(request, "logistica", "personal")
+    return _funciones_ejecutar(personal_funciones.listar, escritura=False)
+
+
+@app.post("/personal/funciones")
+async def crear_funcion_personal(request: Request):
+    perfil = _requiere_panel(request, "logistica", "personal")
+    datos = await request.json()
+    return _funciones_ejecutar(lambda conn: personal_funciones.crear(conn, datos, perfil.get("usuario")))
+
+
+@app.put("/personal/funciones/{funcion_id}")
+async def actualizar_funcion_personal(request: Request, funcion_id: int):
+    perfil = _requiere_panel(request, "logistica", "personal")
+    datos = await request.json()
+    return _funciones_ejecutar(lambda conn: personal_funciones.actualizar(conn, funcion_id, datos, perfil.get("usuario")))
 
 
 @app.get("/personal/proyectos")
@@ -18777,6 +18839,14 @@ async def tarja_registro(request: Request):
 def tarja_historial(request: Request, legajo: str, fecha: str = ""):
     _tarja_requiere(request, "consultar")
     return _tarja_ejecutar(lambda conn: tarja.historial(conn, legajo, fecha or None), escritura=False)
+
+
+@app.put(TARJA_API + "/rol")
+async def tarja_rol(request: Request):
+    """Rol con el que trabaja el operador en un turno (uno de sus roles de Personal); queda para los turnos siguientes."""
+    perfil = _tarja_requiere(request, "cargar")
+    datos = await _am_json(request)
+    return _tarja_ejecutar(lambda conn: tarja.asignar_rol(conn, datos, perfil["usuario"]))
 
 
 @app.put(TARJA_API + "/regimen")

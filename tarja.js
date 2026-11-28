@@ -24,6 +24,8 @@
     filtros: {}, orden: null, rapidos: { cc: '', estado: '', regimen: '', q: '' },
     visibles: [], rects: [], act: null, arrastrando: false, editor: null, timerPref: null,
     mostrarTot: false,  // columnas de totales ocultas hasta que el usuario elija mostrarlas (se guarda por usuario)
+    fechaObra: '',      // fecha de la columna Obra ('' = hoy, la calcula el servidor)
+    hist: null, histIni: '',  // días de cada operador hasta fechaObra (para el último centro trabajado)
   };
 
   // ---------------------------------------------------------------- utilidades
@@ -101,12 +103,39 @@
   };
   // Obra (hoy) se filtra por el código del centro de costo: el de hoy o, si hoy está de descanso, con otro estado o sin
   // cargar, el último trabajado. El estado de hoy (en obra / descanso / ...) es un filtro aparte.
-  const ccHoy = (o) => (o.obra.cc_id === null || o.obra.cc_id === undefined || o.obra.cc_id === '' ? '' : Number(o.obra.cc_id));
+  // Con una fecha elegida en el encabezado (T.fechaObra) se calcula acá con las mismas reglas que tarja._obra del servidor.
+  const sumarDias = (f, n) => new Date(utc(f) + n * 86400000).toISOString().slice(0, 10);
+  const fCorta = (f) => `${f.slice(8, 10)}/${f.slice(5, 7)}/${f.slice(2, 4)}`;
+  const diaObra = () => (T.fechaObra ? fCorta(T.fechaObra) : 'hoy');
+  let cacheObra = new WeakMap();
+  function obraEn(o, f) {
+    const h = (T.hist && T.hist.get(o.legajo)) || {};
+    // Dentro del período de la grilla mandan los datos de la grilla (incluyen lo recién cargado).
+    const cel = (d) => (d >= T.desde && d <= T.hasta ? o.dias[d] : h[d]);
+    let ultimo = null;
+    for (let d = sumarDias(f, -1); d >= T.histIni; d = sumarDias(d, -1)) {
+      const c = cel(d); if (c && !c.e) { ultimo = Number(c.c); break; }
+    }
+    const reg = cel(f);
+    if (!reg) return { pendiente: true, texto: 'P', cc_id: ultimo };
+    if (!reg.e) return { pendiente: false, cc_id: Number(reg.c), texto: `${reg.c} - ${descCodigo(reg.c)}` };
+    const k = codigo(reg.c);
+    const base = ultimo !== null ? `${ultimo} - ${descCodigo(ultimo)}` : '—';
+    return { pendiente: false, cc_id: ultimo, estado: reg.c, texto: `${base} ${k ? `(en ${k.descripcion.toLowerCase()})` : ''}`.trim() };
+  }
+  const obraDe = (o) => {
+    if (!T.fechaObra) return o.obra;
+    let r = cacheObra.get(o);
+    if (!r) { r = obraEn(o, T.fechaObra); cacheObra.set(o, r); }
+    return r;
+  };
+  const ccHoy = (o) => { const ob = obraDe(o); return (ob.cc_id === null || ob.cc_id === undefined || ob.cc_id === '' ? '' : Number(ob.cc_id)); };
   const etiquetaCC = (id) => (id === '' ? SIN_CC : `${id} - ${descCodigo(id)}`);
   const estadoHoy = (o) => {
-    if (o.obra.pendiente) return 'pendiente';
-    if (!o.obra.estado) return 'obra';
-    const k = codigo(o.obra.estado); return k && k.categoria === 'DESCANSO' ? 'descanso' : 'otro';
+    const ob = obraDe(o);
+    if (ob.pendiente) return 'pendiente';
+    if (!ob.estado) return 'obra';
+    const k = codigo(ob.estado); return k && k.categoria === 'DESCANSO' ? 'descanso' : 'otro';
   };
   const colorDe = (cel) => (!cel ? null : (cel.e ? ((codigo(cel.c) || {}).color || '#cbd5e1') : paleta(cel.c)));
 
@@ -142,7 +171,7 @@
     const cols = [
       { key: 'legajo', label: 'Legajo', num: true, valor: (o) => (/^\d+$/.test(o.legajo) ? Number(o.legajo) : o.legajo) },
       { key: 'nombre', label: 'Apellido y Nombre', valor: (o) => o.nombre || '' },
-      { key: 'obra', label: 'Obra (hoy)', num: true, ambos: true, valor: ccHoy, etiqueta: etiquetaCC, vacias: SIN_CC,
+      { key: 'obra', label: `Obra (${diaObra()})`, num: true, ambos: true, valor: ccHoy, etiqueta: etiquetaCC, vacias: SIN_CC,
         texto: (o) => { const v = ccHoy(o); return v === '' ? '' : etiquetaCC(v); } },
     ];
     // Clave por posición en el período (d1 = primera columna): el filtro se conserva al cambiar de período.
@@ -291,8 +320,8 @@
           <button type="button" class="btn btn-sm" id="tj-hoy" title="Mes actual">Hoy</button>
           <span class="range"><input type="date" class="input input-sm" id="tj-desde" value="${T.desde}" aria-label="Desde">–<input type="date" class="input input-sm" id="tj-hasta" value="${T.hasta}" aria-label="Hasta">
             <button type="button" class="btn btn-sm" id="tj-aplicar">Aplicar</button></span>
-          <select class="chip-select ${r.cc ? 'on' : ''}" id="tj-f-cc" aria-label="Obra (hoy): centro de costo" title="Obra (hoy): centro de costo de hoy o, si hoy no está en obra, el último trabajado">${opts([['', 'Todos los centros de costo']].concat(T.op.centros_costos.slice().sort((a, b) => a.id - b.id).map((c) => [c.id, `${c.id} - ${c.nombre}`]), [['-', SIN_CC]]), r.cc)}</select>
-          <select class="chip-select ${r.estado ? 'on' : ''}" id="tj-f-est" aria-label="Estado hoy">${opts(ESTADOS_HOY, r.estado)}</select>
+          <select class="chip-select ${r.cc ? 'on' : ''}" id="tj-f-cc" aria-label="Obra (${diaObra()}): centro de costo" title="Obra (${diaObra()}): centro de costo de ese día o, si no está en obra, el último trabajado">${opts([['', 'Todos los centros de costo']].concat(T.op.centros_costos.slice().sort((a, b) => a.id - b.id).map((c) => [c.id, `${c.id} - ${c.nombre}`]), [['-', SIN_CC]]), r.cc)}</select>
+          <select class="chip-select ${r.estado ? 'on' : ''}" id="tj-f-est" aria-label="Estado ${T.fechaObra ? 'del día' : 'hoy'}">${opts(ESTADOS_HOY.map(([v, t]) => [v, T.fechaObra ? t.replace('Todos los estados de hoy', `Estados el ${diaObra()}`).replace('hoy sin cargar', 'sin cargar') : t]), r.estado)}</select>
           <select class="chip-select ${r.regimen ? 'on' : ''}" id="tj-f-reg" aria-label="Régimen de turno">${opts([['', 'Todos los regímenes'], ['Rotativo', 'Rotativo'], ['Diario', 'Diario']], r.regimen)}</select>
           <div class="search">${ic('search')}<input type="search" class="input" id="tj-f-q" value="${e(r.q)}" placeholder="Legajo o nombre" aria-label="Buscar legajo o nombre" autocomplete="off"></div>
           <button type="button" class="btn btn-sm" id="tj-tot"></button>
@@ -339,6 +368,25 @@
     aplicarFiltros(false);
   }
 
+  /* Columna Obra en una fecha elegida: se piden los días de cada operador hasta esa fecha (MAX_DIAS hacia atrás, para
+   * encontrar el último centro trabajado) y se recalcula la columna en el navegador. '' u hoy = vuelve al cálculo del servidor. */
+  async function fijarFechaObra(f) {
+    const hoy = T.g ? T.g.hoy : T.op.hoy;
+    if (!f || f === hoy) {
+      T.fechaObra = ''; T.hist = null; T.histIni = ''; cacheObra = new WeakMap();
+      render(); return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(f)) return;
+    const ini = sumarDias(f, -(MAX_DIAS - 1));
+    let g;
+    try { g = await api(`${API}/grilla?desde=${ini}&hasta=${f}`); } catch (err) { toast(err.message, 'error'); return; }
+    const conDatos = g.operadores.some((o) => o.dias[f]);
+    T.fechaObra = f; T.histIni = ini; cacheObra = new WeakMap();
+    T.hist = new Map(g.operadores.map((o) => [o.legajo, o.dias]));
+    render();
+    if (!conDatos) toast(`El ${fCorta(f)} no tiene días cargados en la tarja: la columna Obra queda pendiente (P).`, 'info');
+  }
+
   function fijarPeriodo(desde, hasta) {
     const ok = (f) => /^\d{4}-\d{2}-\d{2}$/.test(f || '');
     if (!ok(desde) || !ok(hasta)) { toast('Complete las fechas Desde y Hasta.', 'error'); return; }
@@ -377,15 +425,19 @@
   function renderGrilla() {
     const g = T.g; const hoy = g.hoy;
     const cab = `<tr><th class="fx fx1 sg-fix sg-fix-1"><div class="tj-h sg-head">Legajo ${fbtn('legajo')}</div></th><th class="fx fx2 sg-fix sg-fix-2"><div class="tj-h sg-head">Apellido y nombre ${fbtn('nombre')}</div></th>
-      <th class="fx fx3 sg-fix sg-fix-3"><div class="tj-h sg-head">Obra (hoy) ${fbtn('obra')}</div></th>
+      <th class="fx fx3 sg-fix sg-fix-3"><div class="tj-h sg-head"><span class="tj-obra-h" style="position:relative; display:inline-flex; align-items:center; gap:2px; min-width:0">
+        <button type="button" class="tj-obra-f" style="all:unset; cursor:pointer; display:inline-flex; align-items:center; gap:4px; white-space:nowrap;${T.fechaObra ? ' color:var(--accent-strong, #2563eb); font-weight:700;' : ''}" data-tj-obra-fecha title="Elegir la fecha de la columna Obra (centro de costo de cada operador ese día)">Obra (${diaObra()})<svg class="i i-sm" aria-hidden="true"><use href="#i-calendar-days"/></svg></button>${T.fechaObra ? '<button type="button" class="tj-obra-x" style="all:unset; cursor:pointer; padding:0 4px; font-weight:700" data-tj-obra-hoy title="Volver a hoy" aria-label="Volver a hoy">×</button>' : ''}
+        <input type="date" id="tj-obra-in" value="${T.fechaObra || g.hoy}" tabindex="-1" aria-hidden="true" style="position:absolute; left:8px; bottom:0; width:1px; height:1px; opacity:0; pointer-events:none; border:0; padding:0"></span> ${fbtn('obra')}</div></th>
       ${g.dias.map((d, i) => `<th class="dia sg-day ${d.fecha === hoy ? 'hoy sg-today' : ''} ${d.feriado ? 'fer sg-holiday' : (d.dow >= 5 ? 'fin sg-weekend' : '')} ${d.dia === 1 && i > 0 ? 'm1 sg-month-start' : ''}" title="${fFecha(d.fecha)}${d.feriado ? ` · Feriado: ${e(d.feriado)}` : ''}">
         <div class="tj-h sg-head">${i === 0 || d.dia === 1 ? `<em class="tj-mes sg-month">${MES_CORTO[d.mes - 1]}</em>` : ''}<b>${d.dia}</b><small>${INI[d.dow]}</small>${fbtn(`d${i + 1}`)}</div></th>`).join('')}
       ${T.mostrarTot ? TOTALES.map(([k, c, l]) => `<th class="tot sg-total" title="${l}"><div class="tj-h sg-head">${c} ${fbtn(k)}</div></th>`).join('') : ''}</tr>`;
+    const sinCargar = T.fechaObra ? `sin cargar el ${diaObra()}` : 'hoy sin cargar';
     const filas = T.visibles.map((o, ri) => {
-      const obra = o.obra.pendiente
-        ? `<span class="chip chip-warn sg-tag tj-pend" title="Pendiente: hoy sin cargar${o.obra.cc_id ? ` (último centro: ${o.obra.cc_id} - ${e(descCodigo(o.obra.cc_id))})` : ''}">P</span><span class="muted tj-est">Pendiente${o.obra.cc_id ? ` · ${e(o.obra.cc_id)}` : ''}</span>`
-        // Con un estado hoy (D, V, ...): badge con el código + el centro de costo (el sufijo largo se cortaba por el ancho).
-        : (o.obra.estado ? `<span class="chip chip-muted sg-tag tj-pend" title="Hoy: ${e(descCodigo(o.obra.estado))}">${e(o.obra.estado)}</span><span class="muted tj-est">${e(ccHoy(o) === '' ? '—' : etiquetaCC(ccHoy(o)))}</span>` : e(o.obra.texto));
+      const ob = obraDe(o);
+      const obra = ob.pendiente
+        ? `<span class="chip chip-warn sg-tag tj-pend" title="Pendiente: ${sinCargar}${ob.cc_id ? ` (último centro: ${ob.cc_id} - ${e(descCodigo(ob.cc_id))})` : ''}">P</span><span class="muted tj-est">Pendiente${ob.cc_id ? ` · ${e(ob.cc_id)}` : ''}</span>`
+        // Con un estado ese día (D, V, ...): badge con el código + el centro de costo (el sufijo largo se cortaba por el ancho).
+        : (ob.estado ? `<span class="chip chip-muted sg-tag tj-pend" title="${T.fechaObra ? `El ${diaObra()}` : 'Hoy'}: ${e(descCodigo(ob.estado))}">${e(ob.estado)}</span><span class="muted tj-est">${e(ccHoy(o) === '' ? '—' : etiquetaCC(ccHoy(o)))}</span>` : e(ob.texto));
       const dias = g.dias.map((d, ci) => {
         const cel = o.dias[d.fecha];
         let cls = `d sg-cell${d.fecha === hoy ? ' hoyc sg-today' : ''}${d.dow >= 5 || d.feriado ? ' fin sg-weekend' : ''}${d.dia === 1 && ci > 0 ? ' m1 sg-month-start' : ''}`;
@@ -397,7 +449,7 @@
         return `<td class="${cls}" data-r="${ri}" data-c="${ci}" style="--cell:${e(bg)}" title="${e(tip)}">${e(cel.c)}</td>`;
       }).join('');
       return `<tr><td class="fx fx1 sg-fix sg-fix-1">${e(o.legajo)}</td><td class="fx fx2 sg-fix sg-fix-2 sg-link" data-tj-op="${e(o.legajo)}" title="${e(o.nombre)} · Régimen ${e(o.regimen)}"><span class="chip ${o.regimen === 'Diario' ? 'chip-accent' : 'chip-muted'} sg-tag tj-reg">${o.regimen === 'Diario' ? 'DIA' : 'ROT'}</span>${e(o.nombre)}</td>
-        <td class="fx fx3 sg-fix sg-fix-3" title="${e(o.obra.pendiente ? 'Pendiente: hoy sin cargar' : o.obra.texto)}">${obra}</td>${dias}
+        <td class="fx fx3 sg-fix sg-fix-3" title="${e(ob.pendiente ? `Pendiente: ${sinCargar}` : ob.texto)}">${obra}</td>${dias}
         ${T.mostrarTot ? TOTALES.map(([k]) => `<td class="tot sg-total">${nf(o.totales[k])}</td>`).join('') : ''}</tr>`;
     }).join('');
     $('tj-scroll').innerHTML = `<table class="tj-t sheet-grid"><thead>${cab}</thead><tbody>${filas || `<tr><td class="fx fx1 sg-fix sg-fix-1"></td><td class="fx fx2 sg-fix sg-fix-2 muted">Sin operadores para los filtros elegidos.</td><td class="fx fx3 sg-fix sg-fix-3"></td></tr>`}</tbody></table>`;
@@ -635,6 +687,12 @@
       if (!panelVisible()) return;
       const fb = ev.target.closest('[data-tj-f]');
       if (fb) { ev.stopPropagation(); abrirMenu(fb.dataset.tjF, fb); return; }
+      if (ev.target.closest('[data-tj-obra-fecha]')) {
+        const c = $('tj-obra-in');
+        if (c) { c.value = T.fechaObra || T.g.hoy; try { c.showPicker(); } catch (err) { c.focus(); c.click(); } }
+        return;
+      }
+      if (ev.target.closest('[data-tj-obra-hoy]')) { fijarFechaObra(''); return; }
       const op = ev.target.closest('[data-tj-op]');
       if (op) detalleOperador(op.dataset.tjOp);
     });
@@ -650,6 +708,7 @@
       if (k === 'Escape') { T.rects = []; T.act = null; pintarSeleccion(); return; }
       if (k.length === 1 && /[0-9a-zA-ZñÑ]/.test(k) && !ev.ctrlKey && !ev.metaKey && !ev.altKey) { ev.preventDefault(); abrirEditor(k); }
     });
+    document.addEventListener('change', (ev) => { if (ev.target && ev.target.id === 'tj-obra-in' && ev.target.value) fijarFechaObra(ev.target.value); });
     document.addEventListener('copy', (ev) => { if (panelVisible() && !modalAbierto() && !enInput() && T.rects.length) copiar(ev); });
     document.addEventListener('paste', (ev) => { if (panelVisible() && !modalAbierto() && !enInput() && T.act && puede('cargar')) pegar(ev); });
     window.addEventListener('resize', cerrarMenu);
@@ -1073,7 +1132,8 @@
     const ops = [];
     g.operadores.forEach((o) => {
       const t = tramos(fechas, o.dias);
-      ops.push({ legajo: o.legajo, nombre: o.nombre, regimen: o.regimen, t });
+      const roles = { funciones: o.funciones || [], roles: o.roles || [] };
+      ops.push({ legajo: o.legajo, nombre: o.nombre, regimen: o.regimen, ...roles, t });
       for (let k = 1; k < t.length; k += 1) {
         const cur = t[k];
         if (cur.c === '') continue;                         // pasar a "sin cargar" no es un movimiento
@@ -1083,7 +1143,7 @@
         const de = prev ? prev.c : '';
         if (de === cur.c) continue;
         const sigue = t[k + 1];
-        const base = { legajo: o.legajo, nombre: o.nombre, regimen: o.regimen, de, a: cur.c };
+        const base = { legajo: o.legajo, nombre: o.nombre, regimen: o.regimen, ...roles, de, a: cur.c };
         if (esCC(cur.c) && cur.ini >= desde && cur.ini <= limite) {
           movs.push({ ...base, cc: cur.c, lado: 'entra', tipo: tipoEntrada(de, cat), fecha: cur.ini,
             // tramo nuevo: hasta cuándo dura (último día en obra) y a qué pasa después
@@ -1107,7 +1167,7 @@
       .map((o) => {
         const r = o.t.find((x) => x.ini <= f && x.fin >= f);
         const baja = r && r.sale && r.fin === f;
-        return r && r.c === cc && r.ini < f && !baja ? { ...o, hasta: r.fin, abierto: r.abierto, desde: r.ini } : null;
+        return r && r.c === cc && r.ini < f && !baja ? { ...o, hasta: r.fin, abierto: r.abierto, desde: r.ini, fecha: f } : null;
       })
       .filter(Boolean)
       .sort((a, b2) => a.nombre.localeCompare(b2.nombre));
@@ -1236,6 +1296,39 @@
   const cuerpo = () => $('tjm-cuerpo');
 
   const VARIANTE = { up: 'ok', down: 'bad', tr: 'accent' };
+  /* Rol con el que trabaja en el turno que incluye la fecha f: el último elegido en la tarja hasta esa fecha (queda
+   * precargado de un turno al siguiente hasta que se cambie); si nunca se eligió y tiene un solo rol en Personal, ese.
+   * null = tiene varios y todavía no se eligió. Función pura. */
+  function rolEn(x, f) {
+    const h = (x.roles || []).filter((r) => r.desde <= f).pop();
+    if (h) return { id: h.funcion_id, nombre: h.nombre };
+    return (x.funciones || []).length === 1 ? { id: x.funciones[0].id, nombre: x.funciones[0].nombre } : null;
+  }
+  const rol = (x, f) => rolEn(x, f)?.nombre || ((x.funciones || []).length ? 'Sin elegir' : 'Sin rol');
+  const puedeCargar = () => (typeof opPuede === 'function' ? opPuede('tarja_general', 'cargar') : true);
+  // Texto del rol, o un selector si el operador tiene varios roles (y el usuario puede cargar la tarja).
+  function conRol(x, f) {
+    const fs = x.funciones || [];
+    if (fs.length < 2 || !puedeCargar()) return ` <span class="muted">· ${e(rol(x, f))}</span>`;
+    const act = rolEn(x, f);
+    const ops = act && !fs.some((k) => k.id === act.id) ? [...fs, act] : fs;
+    return ` · <select class="chip-select tjm-rol${act ? '' : ' on'}" data-legajo="${e(x.legajo)}" data-fecha="${f}" aria-label="Rol de ${e(x.nombre)} en este turno" title="Rol en este turno (queda para los siguientes hasta que se cambie)" style="height:22px;padding-top:0;padding-bottom:0;font-size:12px">
+      ${act ? '' : '<option value="" selected>Elegir rol…</option>'}${ops.map((k) => `<option value="${k.id}" ${act && act.id === k.id ? 'selected' : ''}>${e(k.nombre)}</option>`).join('')}</select>`;
+  }
+  async function guardarRol(sel) {
+    sel.disabled = true;
+    try {
+      const res = await fetch(`${API}/rol`, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ legajo: sel.dataset.legajo, fecha: sel.dataset.fecha, funcion_id: sel.value ? Number(sel.value) : null }) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.detail || `Error ${res.status} del servidor.`);
+      toast(`Rol guardado desde el ${corta(d.desde)}; queda para los turnos siguientes hasta que se cambie.`);
+      await cargar(true);
+    } catch (err) {
+      toast(err.message, 'error');
+      sel.disabled = false;
+    }
+  }
   function chip(m) {
     const t = TIPOS[m.tipo];
     let det;
@@ -1253,15 +1346,15 @@
     }
     return `<div class="line-item ${VARIANTE[t.cls]}" title="${e(t.txt)}: ${e(etiqueta(m.de))} → ${e(etiqueta(m.a))}">
       <span class="line-tag">${e(t.txt)}</span>
-      <span><b>${e(m.legajo)}</b> ${e(m.nombre)}${m.regimen !== 'Rotativo' ? ' <span class="muted">(diario)</span>' : ''}</span>
+      <span><b>${e(m.legajo)}</b> ${e(m.nombre)}${conRol(m, m.fecha)}${m.regimen !== 'Rotativo' ? ' <span class="muted">(diario)</span>' : ''}</span>
       <span class="muted">${det}</span></div>`;
   }
 
   function chipPermanece(p) {
     const dias = difDias(p.desde, p.hasta) + 1;
     const fin = p.abierto ? 'sin fecha de bajada cargada' : `baja el ${corta(p.hasta)}`;
-    return `<span class="chip chip-muted" title="${e(p.legajo)} ${e(p.nombre)} · en obra desde ${corta(p.desde)} · ${e(fin)}">
-      <b>${e(p.legajo)}</b> ${e(p.nombre)}${p.regimen !== 'Rotativo' ? ' (diario)' : ''}
+    return `<span class="chip chip-muted" title="${e(p.legajo)} ${e(p.nombre)} · ${e(rol(p, p.fecha))} · en obra desde ${corta(p.desde)} · ${e(fin)}">
+      <b>${e(p.legajo)}</b> ${e(p.nombre)}${conRol(p, p.fecha)}${p.regimen !== 'Rotativo' ? ' (diario)' : ''}
       <span class="muted">${p.abierto ? `${dias}+ d` : `hasta ${corta(p.hasta)}`}</span></span>`;
   }
 
@@ -1386,6 +1479,9 @@
     const verS = M.ver.has('bajadas') || M.ver.has('traslados');
     const verP = M.ver.has('permanecen');
     const nada = '<span class="muted">—</span>';
+    // Total de cada grupo arriba de su lista (mismo estilo que "N siguen en obra"); 0 si el grupo está vacío.
+    const total = (n, uno, varios) => `<div class="help" style="margin-bottom:4px">${n} ${n === 1 ? uno : varios}</div>`;
+    const personasDe = (l) => new Set(l.map((m) => m.legajo)).size;
     const ancho = ` style="width:${Math.floor(88 / ([verE, verS, verP].filter(Boolean).length || 1))}%"`;
 
     const html = ccs.map((cc) => {
@@ -1411,8 +1507,8 @@
         return `<tr>
           <td><b>${larga(f)}</b><div class="muted">${cuando}</div>
             <div class="muted" title="Dotación: quedan en el proyecto al cierre del día (ingresan + permanecen, sin los que salen).${saDot ? ' Cruce: todos los que estuvieron ese día (dotación + los que salen).' : ''}">Dotación: <b>${dot}</b>${saDot ? ` · cruce: <b>${dot + saDot}</b>` : ''}</div></td>
-          ${verE ? `<td>${en.map(chip).join('') || nada}</td>` : ''}
-          ${verS ? `<td>${sa.map(chip).join('') || nada}</td>` : ''}
+          ${verE ? `<td>${total(personasDe(en), 'sube', 'suben')}${en.map(chip).join('') || nada}</td>` : ''}
+          ${verS ? `<td>${total(personasDe(sa), 'baja', 'bajan')}${sa.map(chip).join('') || nada}</td>` : ''}
           ${verP ? `<td>${pe.length ? `<div class="help" style="margin-bottom:4px">${pe.length} ${pe.length === 1 ? 'sigue' : 'siguen'} en obra</div><div class="chip-row">${pe.map(chipPermanece).join('')}</div>` : nada}</td>` : ''}</tr>`;
       }).join('');
       if (!nFilas) return '';
@@ -1456,8 +1552,8 @@
     if (M.horizonte === 0) { if (M.datos.foto) exportarFoto(); return; }
     const { movs: sel, hayMov } = seleccion();
     const movs = sel.slice().sort((a, b) => Number(a.cc) - Number(b.cc) || a.fecha.localeCompare(b.fecha) || a.lado.localeCompare(b.lado));
-    const enc = ['Centro de costo', 'Proyecto', 'Fecha', 'Movimiento', 'Legajo', 'Apellido y Nombre', 'Régimen', 'Código anterior', 'Código nuevo', 'Tramo hasta', 'Días del tramo', 'Después', 'En obra desde'];
-    const filas = (hayMov ? movs : []).map((m) => [m.cc, nombreCC(m.cc), m.fecha, TIPOS[m.tipo].txt, m.legajo, m.nombre, m.regimen, m.de, m.a,
+    const enc = ['Centro de costo', 'Proyecto', 'Fecha', 'Movimiento', 'Legajo', 'Apellido y Nombre', 'Función / Rol', 'Régimen', 'Código anterior', 'Código nuevo', 'Tramo hasta', 'Días del tramo', 'Después', 'En obra desde'];
+    const filas = (hayMov ? movs : []).map((m) => [m.cc, nombreCC(m.cc), m.fecha, TIPOS[m.tipo].txt, m.legajo, m.nombre, rol(m, m.fecha), m.regimen, m.de, m.a,
       m.lado === 'entra' ? (m.hastaAbierto ? `${m.hasta}+` : m.hasta) : m.fecha,
       m.lado === 'entra' ? difDias(m.fecha, m.hasta) + 1 : (m.veniaAbierto ? `${m.diasObra}+` : m.diasObra),
       m.lado === 'entra' && !m.hastaAbierto ? (m.despues ?? '') : '',
@@ -1468,7 +1564,7 @@
       const k = `${m.cc}|${m.fecha}`;
       if (vistos.has(k)) return;
       vistos.add(k);
-      permanecen(M.datos.ops, m.cc, m.fecha).forEach((p) => filas.push([m.cc, nombreCC(m.cc), m.fecha, 'Permanece', p.legajo, p.nombre, p.regimen,
+      permanecen(M.datos.ops, m.cc, m.fecha).forEach((p) => filas.push([m.cc, nombreCC(m.cc), m.fecha, 'Permanece', p.legajo, p.nombre, rol(p, m.fecha), p.regimen,
         m.cc, m.cc, p.abierto ? `${p.hasta}+` : p.hasta, difDias(p.desde, p.hasta) + 1, '', p.desde]));
     });
     filas.sort((a, b) => Number(a[0]) - Number(b[0]) || String(a[2]).localeCompare(String(b[2])));
@@ -1570,6 +1666,8 @@
     $('tjm-hoy').addEventListener('click', () => fijarFecha(M.op?.hoy || M.desde));
     $('tjm-rec').addEventListener('click', () => cargar(true));
     $('tjm-exp').addEventListener('click', exportar);
+    $('tjm-cuerpo').addEventListener('change', (ev) => { const s = ev.target.closest('.tjm-rol'); if (s) guardarRol(s); });
+    $('tjm-cuerpo').addEventListener('click', (ev) => { if (ev.target.closest('.tjm-rol')) ev.stopPropagation(); });
   }
 
   /* Cambia de pestaña sin recargar la grilla (abrir=true la vuelve a pedir al servidor). */
@@ -1622,5 +1720,5 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', instalar); else instalar();
   window.tjmAbrir = () => mostrar('mov');
   // Cálculo puro, para las pruebas (Playwright: procesar, permanecen y la foto del día).
-  window.TarjaMovimientos = { procesar, permanecen, foto, totalesFoto, leerFecha };
+  window.TarjaMovimientos = { procesar, permanecen, rolEn, foto, totalesFoto, leerFecha };
 })();
