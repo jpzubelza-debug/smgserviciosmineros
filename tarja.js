@@ -309,6 +309,7 @@
           <details class="legend-codes"><summary>Ver códigos${ic('chevron-down', 'i-sm')}</summary><div class="chip-row" id="tj-ley"></div></details>
         </div>
         <div class="sheet-wrap tj-scroll" id="tj-scroll"></div>
+        <div id="tj-sel-count" class="num" role="status" aria-live="polite" hidden style="position:fixed;right:24px;bottom:12px;z-index:50;background:#1f2937;color:#fff;font-size:12px;font-weight:600;padding:6px 12px;border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.2)"></div>
       </section>
       <section class="card tj-resumen">
         <div class="card-head"><div><h3 class="card-title">Resumen por centro de costo del ${fFecha(T.desde)} al ${fFecha(T.hasta)}</h3><p class="card-sub">Operadores mostrados en la grilla</p></div></div>
@@ -438,6 +439,12 @@
       }
     });
     if (T.act) { const td = celdaTd(T.act.r, T.act.c); if (td) td.classList.add('act', 'is-active'); }
+    const cnt = $('tj-sel-count');
+    if (cnt) {
+      const n = sc.querySelectorAll('td.d.sel').length;
+      cnt.textContent = n === 1 ? '1 celda seleccionada' : `${n.toLocaleString('es-AR')} celdas seleccionadas`;
+      cnt.hidden = n < 2;
+    }
   }
   function celdasSeleccionadas() {
     const vistas = new Set(); const salida = [];
