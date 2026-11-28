@@ -29,6 +29,7 @@
           <select id="filtro-sitio" class="select" title="Filtra indicadores y tabla por sitio de habilitación">
             <option value="">Todos los sitios</option>
           </select>
+          <button type="button" class="btn" id="btn-informe-roles" title="Indicadores por función / rol del personal"><svg class="i"><use href="#i-columns"/></svg>Informe de roles</button>
           <button type="button" class="btn btn-primary" id="btn-nuevo"><svg class="i"><use href="#i-plus"/></svg>Nuevo empleado</button>
           <button type="button" class="btn btn-icon" id="btn-mas" aria-haspopup="menu" aria-label="Más acciones" title="Más acciones"><svg class="i"><use href="#i-more"/></svg></button>
         </div>
@@ -150,6 +151,7 @@
   <button type="button" class="menu-item" role="menuitem" data-act="recargar"><svg class="i"><use href="#i-refresh"/></svg>Recargar datos</button>
   <div class="menu-sep"></div>
   <button type="button" class="menu-item" role="menuitem" data-act="funciones"><svg class="i"><use href="#i-pencil"/></svg>Funciones / roles…</button>
+  <button type="button" class="menu-item" role="menuitem" data-act="informe-roles"><svg class="i"><use href="#i-columns"/></svg>Informe de roles…</button>
 </div>
 <div class="menu" id="menu-fila" role="menu" hidden>
   <button type="button" class="menu-item" role="menuitem" data-act="editar"><svg class="i"><use href="#i-pencil"/></svg>Editar</button>
@@ -221,6 +223,39 @@
       <p class="help">Lista del desplegable «Función / Rol» de la ficha del empleado. Una función desactivada deja de ofrecerse, pero los empleados que ya la tienen la conservan.</p>
       <div class="table-wrap"><table class="tbl tbl-static tbl-auto"><thead><tr><th>Función</th><th class="num" style="width:90px">Empleados</th><th style="width:110px">Estado</th><th style="width:190px"></th></tr></thead>
         <tbody id="funciones-body"></tbody></table></div>
+    </div>
+  </div>
+</div>
+
+<!-- ============================== Informe de funciones / roles ============================== -->
+<div class="modal" id="modal-informe-roles" hidden>
+  <div class="modal-panel lg" role="dialog" aria-modal="true" aria-labelledby="ir-title">
+    <div class="modal-head"><h2 id="ir-title">Informe de roles</h2><span class="spacer"></span>
+      <label class="sr-only" for="ir-desde">Desde</label><input type="date" id="ir-desde" class="input mono" style="width:auto">
+      <span class="muted">a</span>
+      <label class="sr-only" for="ir-hasta">Hasta</label><input type="date" id="ir-hasta" class="input mono" style="width:auto">
+      <button type="button" class="btn btn-sm" id="ir-exportar" title="Exporta el informe (CSV compatible con Excel)"><svg class="i i-sm"><use href="#i-download"/></svg>Exportar</button>
+      <button type="button" class="btn btn-ghost btn-icon" data-cerrar-informe aria-label="Cerrar"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div class="modal-body">
+      <p class="help">Dotación y «en obra hoy» toman el personal activo. Los días y horas del período salen de la Tarja (días cargados en un centro de costo), con el rol con el que trabajó cada operador ese día: el elegido en la Tarja o, si tiene un solo rol, ese. «Sin elegir» = tiene varios roles y no se eligió en la Tarja; «Sin rol» = no tiene roles en Personal.</p>
+      <section class="kpis kpis-tight" aria-label="Indicadores de roles" id="ir-kpis"></section>
+      <section class="card">
+        <div class="card-head"><h2 class="card-title">Por función / rol</h2><span class="help" id="ir-periodo"></span></div>
+        <div class="table-wrap"><table class="tbl tbl-static tbl-auto"><thead><tr>
+          <th>Función / rol</th><th class="num" title="Personal activo que tiene este rol en Personal">Con el rol</th><th class="num" title="Personal activo que tiene solo este rol">Solo este</th>
+          <th class="num">En obra hoy</th><th>Obras hoy</th><th class="num">Días en obra</th><th class="num">% días</th><th class="num">Horas</th><th class="num" title="Operadores distintos que trabajaron con este rol en el período">Operadores</th>
+        </tr></thead><tbody id="ir-roles"></tbody></table></div>
+      </section>
+      <section class="grid-cards">
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">En obra hoy sin rol definido</h2><span class="help" id="ir-hoy-cant"></span></div>
+          <div class="table-wrap" style="max-height:340px"><table class="tbl tbl-static tbl-auto"><thead><tr><th>Operador</th><th>Obra</th><th>Situación</th></tr></thead><tbody id="ir-hoy"></tbody></table></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">Activos sin rol</h2><span class="help">clic para asignarle roles</span></div>
+          <div class="table-wrap" style="max-height:340px"><table class="tbl tbl-static tbl-auto"><thead><tr><th class="num">Legajo</th><th>Nombre</th><th class="num" title="Días en obra en el período">Días en obra</th></tr></thead><tbody id="ir-sinrol"></tbody></table></div>
+        </article>
+      </section>
     </div>
   </div>
 </div>
@@ -894,6 +929,88 @@ async function accionFuncion(ev) {
 }
 
 // =====================================================================================================
+// Informe de funciones / roles (solo lectura; GET /personal/funciones/informe)
+// =====================================================================================================
+let INFORME = null;
+const isoLocal = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const pct = (a, b) => (b ? Math.round((100 * a) / b) : 0);
+async function abrirInformeRoles() {
+  cerrarMenu();
+  if (!$("#ir-desde").value) {
+    const hoy = new Date();
+    $("#ir-desde").value = isoLocal(new Date(hoy.getFullYear(), hoy.getMonth(), 1));
+    $("#ir-hasta").value = isoLocal(hoy);
+  }
+  $("#modal-informe-roles").hidden = false;
+  await cargarInformeRoles();
+}
+async function cargarInformeRoles() {
+  const q = new URLSearchParams({ desde: $("#ir-desde").value, hasta: $("#ir-hasta").value });
+  $("#ir-roles").innerHTML = '<tr><td colspan="9"><span class="skel" style="width:60%"></span></td></tr>';
+  try { INFORME = await pedirJson(`/personal/funciones/informe?${q}`); pintarInformeRoles(); }
+  catch (e) { toast(e.message, "error"); $("#ir-roles").innerHTML = '<tr><td colspan="9"><div class="empty-state">No se pudo cargar el informe.</div></td></tr>'; }
+}
+function kpiHtml(label, valor, sub, barra) {
+  return `<article class="card kpi"><span class="kpi-label">${escapeHtml(label)}</span><span class="kpi-value">${valor}</span>${barra == null ? "" :
+    `<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${barra}"><span style="width:${barra}%"></span></div>`}<span class="kpi-sub">${sub || "&nbsp;"}</span></article>`;
+}
+function pintarInformeRoles() {
+  const r = INFORME, s = r.resumen;
+  const diasDef = s.dias_periodo - s.dias_sin_definir;
+  $("#ir-kpis").innerHTML = [
+    kpiHtml("Activos con rol", fmtNum(s.con_rol), `de ${fmtNum(s.activos)} activos · ${pct(s.con_rol, s.activos)}%`, pct(s.con_rol, s.activos)),
+    kpiHtml("Activos sin rol", fmtNum(s.sin_rol), "se cargan en la ficha del empleado"),
+    kpiHtml("Con varios roles", fmtNum(s.varios_roles), "eligen el rol del turno en la Tarja"),
+    kpiHtml("En obra hoy", fmtNum(s.en_obra_hoy), s.en_obra_hoy_sin_definir ? `${fmtNum(s.en_obra_hoy_sin_definir)} sin rol definido` : "todos con rol definido"),
+    kpiHtml("Días en obra con rol", `${pct(diasDef, s.dias_periodo)}%`, `${fmtNum(diasDef)} de ${fmtNum(s.dias_periodo)} días del período`, pct(diasDef, s.dias_periodo)),
+  ].join("");
+  $("#ir-periodo").textContent = `período ${ddmmaaaa(r.desde)} – ${ddmmaaaa(r.hasta)} · hoy ${ddmmaaaa(r.hoy)}`;
+  $("#ir-roles").innerHTML = r.roles.map((x) => `<tr>
+    <td>${x.especial ? `<i class="muted">${escapeHtml(x.nombre)}</i>` : escapeHtml(x.nombre)}${x.activo ? "" : ' <span class="chip chip-muted">Desactivada</span>'}</td>
+    <td class="num">${x.nombre === "Sin elegir" ? "—" : fmtNum(x.asignados)}</td><td class="num">${x.especial ? "—" : fmtNum(x.unico)}</td>
+    <td class="num">${fmtNum(x.en_obra_hoy)}</td>
+    <td>${x.obras_hoy.map((o) => `${escapeHtml(o.obra)} <b>${o.cantidad}</b>`).join(" · ") || '<span class="muted">—</span>'}</td>
+    <td class="num">${fmtNum(x.dias)}</td><td class="num">${x.pct_dias.toLocaleString("es-AR")}%</td>
+    <td class="num">${fmtNum(x.horas)}</td><td class="num">${fmtNum(x.operadores)}</td></tr>`).join("")
+    || '<tr><td colspan="9"><div class="empty-state">No hay funciones cargadas.</div></td></tr>';
+  const hoySin = r.en_obra_hoy.filter((x) => x.sin_definir);
+  $("#ir-hoy-cant").textContent = `${hoySin.length} de ${r.en_obra_hoy.length}`;
+  $("#ir-hoy").innerHTML = hoySin.map((x) => `<tr data-ir-legajo="${escapeHtml(x.legajo)}" style="cursor:pointer">
+    <td>${escapeHtml(x.nombre)} <span class="muted mono">${escapeHtml(x.legajo)}</span></td><td>${escapeHtml(x.obra)}</td>
+    <td>${x.funciones ? `<span class="chip chip-warn" title="${escapeHtml(x.funciones)}">Sin elegir</span>` : '<span class="chip chip-bad">Sin rol</span>'}</td></tr>`).join("")
+    || '<tr><td colspan="3"><div class="empty-state">Todos los que están en obra hoy tienen rol definido.</div></td></tr>';
+  $("#ir-sinrol").innerHTML = r.sin_rol.map((x) => `<tr data-ir-legajo="${escapeHtml(x.legajo)}" style="cursor:pointer">
+    <td class="num mono">${escapeHtml(x.legajo)}</td><td>${escapeHtml(x.nombre)}</td><td class="num">${fmtNum(x.dias)}</td></tr>`).join("")
+    || '<tr><td colspan="3"><div class="empty-state">Todo el personal activo tiene rol.</div></td></tr>';
+}
+function exportarInformeRoles() {
+  if (!INFORME) return;
+  const r = INFORME;
+  const esc = (s) => { s = String(s ?? ""); if (/^[=+@]/.test(s)) s = `'${s}`; return /[";\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const num = (v) => String(v ?? 0).replace(".", ",");
+  const lineas = [
+    [`Informe de roles · período ${ddmmaaaa(r.desde)} a ${ddmmaaaa(r.hasta)} · hoy ${ddmmaaaa(r.hoy)}`],
+    [],
+    ["Función / rol", "Con el rol (activos)", "Solo este rol", "En obra hoy", "Obras hoy", "Días en obra", "% días", "Horas", "Operadores"],
+    ...r.roles.map((x) => [x.nombre, x.nombre === "Sin elegir" ? "" : x.asignados, x.especial ? "" : x.unico, x.en_obra_hoy, x.obras_hoy.map((o) => `${o.obra} (${o.cantidad})`).join(" | "), x.dias, num(x.pct_dias), num(x.horas), x.operadores]),
+    [],
+    ["En obra hoy", "Legajo", "Obra", "Rol"],
+    ...r.en_obra_hoy.map((x) => [x.nombre, x.legajo, x.obra, x.rol]),
+    [],
+    ["Activos sin rol", "Legajo", "Días en obra (período)"],
+    ...r.sin_rol.map((x) => [x.nombre, x.legajo, x.dias]),
+  ];
+  const csv = "﻿" + lineas.map((l) => l.map(esc).join(";")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `informe_roles_${r.desde}_${r.hasta}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+}
+function cerrarInformeRoles() { $("#modal-informe-roles").hidden = true; }
+
+// =====================================================================================================
 // Eventos
 // =====================================================================================================
 function enlazar() {
@@ -997,6 +1114,16 @@ function enlazar() {
     if (b.dataset.act === "exportar") exportarCsv();
     if (b.dataset.act === "recargar") cargar().then(() => toast("Datos actualizados", "info"));
     if (b.dataset.act === "funciones") abrirFunciones();
+    if (b.dataset.act === "informe-roles") abrirInformeRoles();
+  });
+  $("#btn-informe-roles").addEventListener("click", abrirInformeRoles);
+  $("#ir-desde").addEventListener("change", cargarInformeRoles);
+  $("#ir-hasta").addEventListener("change", cargarInformeRoles);
+  $("#ir-exportar").addEventListener("click", exportarInformeRoles);
+  $("#modal-informe-roles").addEventListener("click", (e) => {
+    if (e.target.closest("[data-cerrar-informe]") || e.target === e.currentTarget) { cerrarInformeRoles(); return; }
+    const tr = e.target.closest("tr[data-ir-legajo]");
+    if (tr) { cerrarInformeRoles(); abrirDrawerEmpleado(tr.dataset.irLegajo); } // asignarle roles desde la ficha
   });
   $("#modal-funciones").addEventListener("click", (e) => {
     if (e.target.closest("[data-cerrar-funciones]") || e.target === e.currentTarget) { cerrarFunciones(); return; }
@@ -1036,6 +1163,7 @@ function enlazar() {
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !SMG.hayDialogoAbierto() && !$("#modal-funciones").hidden) { cerrarFunciones(); return; }
+    if (e.key === "Escape" && !SMG.hayDialogoAbierto() && !$("#modal-informe-roles").hidden) { cerrarInformeRoles(); return; }
     if (e.key === "Escape" && !SMG.hayDialogoAbierto() && !$("#drawer").hidden) cerrarDrawer();
   });
 }

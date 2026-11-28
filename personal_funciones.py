@@ -156,3 +156,139 @@ def asignar(conn, legajo, ids, usuario):
     ahora = _ahora()
     conn.executemany("INSERT OR IGNORE INTO personal_funcion_asignaciones (legajo, funcion_id, asignado_por, asignado_en) VALUES (?, ?, ?, ?)",
                      [(legajo, fid, usuario, ahora) for fid in ids if fid not in actuales])
+
+
+# ============================================================================
+# Informe de funciones / roles (Personal › Informe de roles). Solo lee.
+# ============================================================================
+SIN_ELEGIR = "Sin elegir"  # tiene varios roles y en la Tarja todavía no se eligió con cuál trabaja
+SIN_ROL = "Sin rol"        # no tiene roles cargados en Personal
+MAX_DIAS_INFORME = 370
+
+
+def _rol_en(roles_tarja, funciones, fecha):
+    """Misma regla que la Tarja (tarja.js › rolEn): el último rol elegido en la tarja hasta esa fecha; si nunca se
+    eligió y tiene un solo rol en Personal, ese. None = varios roles sin elegir o sin rol."""
+    elegido = None
+    for desde, fid in roles_tarja:  # ordenados por desde
+        if desde > fecha:
+            break
+        elegido = fid
+    if elegido is not None:
+        return elegido
+    return funciones[0]["id"] if len(funciones) == 1 else None
+
+
+def informe(conn, desde, hasta, hoy):
+    """Indicadores por función / rol.
+    - Dotación (hoy, personal activo): cuántos tienen cada rol, cuántos solo ese, sin rol, con varios.
+    - En obra hoy: operadores activos cargados en un centro de costo en la Tarja, por el rol con el que trabajan.
+    - Período [desde, hasta]: días en obra (días de la Tarja con centro de costo), horas efectivas y operadores
+      distintos, por rol con el que trabajaron cada día (incluye a los que hoy están inactivos)."""
+    if desde > hasta:
+        desde, hasta = hasta, desde
+    from datetime import date as _date
+    if (_date.fromisoformat(hasta) - _date.fromisoformat(desde)).days > MAX_DIAS_INFORME:
+        raise FuncionError(422, f"El período del informe puede tener hasta {MAX_DIAS_INFORME} días.")
+
+    personas = {str(r[0]): {"legajo": str(r[0]), "nombre": r[1] or "", "activo": r[2]} for r in conn.execute(
+        "SELECT legajo, nombre, UPPER(TRIM(COALESCE(activo, ''))) = 'ACTIVO' FROM personal").fetchall()}
+    funciones = por_legajo(conn)
+    roles_tarja = {}
+    for legajo, d, fid in conn.execute("SELECT legajo, desde, funcion_id FROM tarja_roles ORDER BY desde").fetchall():
+        roles_tarja.setdefault(str(legajo), []).append((d, fid))
+    catalogo = {f["id"]: f for f in listar(conn)}
+    centros = {r[0]: r[1] or f"CC {r[0]}" for r in conn.execute("SELECT id, nombre FROM centros_costos").fetchall()}
+
+    def fila(fid, nombre, activo=1):
+        return {"id": fid, "nombre": nombre, "activo": activo, "asignados": 0, "unico": 0,
+                "en_obra_hoy": 0, "obras_hoy": {}, "dias": 0, "horas": 0.0, "operadores": set()}
+
+    filas = {fid: fila(fid, f["nombre"], f["activo"]) for fid, f in catalogo.items()}
+    filas[SIN_ELEGIR] = fila(None, SIN_ELEGIR)
+    filas[SIN_ROL] = fila(None, SIN_ROL)
+
+    def clave(legajo, fecha):
+        fs = funciones.get(legajo, [])
+        fid = _rol_en(roles_tarja.get(legajo, []), fs, fecha)
+        if fid is not None and fid in filas:
+            return fid
+        return SIN_ELEGIR if fs else SIN_ROL
+
+    activos = [p for p in personas.values() if p["activo"]]
+    con_rol = varios = 0
+    for p in activos:
+        fs = funciones.get(p["legajo"], [])
+        if fs:
+            con_rol += 1
+        if len(fs) > 1:
+            varios += 1
+        for f in fs:
+            if f["id"] in filas:
+                filas[f["id"]]["asignados"] += 1
+                if len(fs) == 1:
+                    filas[f["id"]]["unico"] += 1
+    filas[SIN_ROL]["asignados"] = len(activos) - con_rol
+
+    # Días en obra del período (y de hoy, aunque quede fuera del período).
+    dias_periodo = 0
+    obra_hoy = []
+    for legajo, fecha, cc, horas in conn.execute(
+            """SELECT legajo, fecha, centro_costo_id, COALESCE(horas_efectivas, 0) FROM tarja_registros
+                WHERE centro_costo_id IS NOT NULL AND ((fecha BETWEEN ? AND ?) OR fecha = ?)""",
+            (desde, hasta, hoy)).fetchall():
+        legajo = str(legajo)
+        k = clave(legajo, fecha)
+        if desde <= fecha <= hasta:
+            r = filas[k]
+            r["dias"] += 1
+            r["horas"] += float(horas or 0)
+            r["operadores"].add(legajo)
+            dias_periodo += 1
+        if fecha == hoy and personas.get(legajo, {}).get("activo"):
+            r = filas[k]
+            r["en_obra_hoy"] += 1
+            obra = centros.get(cc, f"CC {cc}")
+            r["obras_hoy"][obra] = r["obras_hoy"].get(obra, 0) + 1
+            p = personas[legajo]
+            obra_hoy.append({"legajo": legajo, "nombre": p["nombre"], "obra": obra,
+                             "rol": filas[k]["nombre"], "sin_definir": k in (SIN_ELEGIR, SIN_ROL),
+                             "funciones": texto(funciones.get(legajo, []))})
+
+    salida_roles = []
+    for k, r in filas.items():
+        if k in (SIN_ELEGIR, SIN_ROL) and not (r["asignados"] if k == SIN_ROL else 0) and not r["dias"] and not r["en_obra_hoy"]:
+            continue
+        if k not in (SIN_ELEGIR, SIN_ROL) and not r["activo"] and not (r["asignados"] or r["dias"] or r["en_obra_hoy"]):
+            continue  # función desactivada y sin uso
+        salida_roles.append({
+            "id": r["id"], "nombre": r["nombre"], "activo": r["activo"], "especial": k in (SIN_ELEGIR, SIN_ROL),
+            "asignados": r["asignados"], "unico": r["unico"], "en_obra_hoy": r["en_obra_hoy"],
+            "obras_hoy": [{"obra": o, "cantidad": n} for o, n in sorted(r["obras_hoy"].items(), key=lambda x: (-x[1], x[0]))],
+            "dias": r["dias"], "horas": round(r["horas"], 1), "operadores": len(r["operadores"]),
+            "pct_dias": round(100.0 * r["dias"] / dias_periodo, 1) if dias_periodo else 0.0,
+        })
+    salida_roles.sort(key=lambda x: (x["especial"], -x["dias"], -x["asignados"], x["nombre"].lower()))
+
+    dias_sin_rol = {}
+    for legajo, n in conn.execute(
+            """SELECT legajo, COUNT(*) FROM tarja_registros WHERE centro_costo_id IS NOT NULL AND fecha BETWEEN ? AND ?
+                GROUP BY legajo""", (desde, hasta)).fetchall():
+        dias_sin_rol[str(legajo)] = n
+    sin_rol = sorted(({"legajo": p["legajo"], "nombre": p["nombre"], "dias": dias_sin_rol.get(p["legajo"], 0)}
+                      for p in activos if not funciones.get(p["legajo"])),
+                     key=lambda x: (-x["dias"], x["nombre"].lower()))
+    obra_hoy.sort(key=lambda x: (not x["sin_definir"], x["obra"].lower(), x["rol"].lower(), x["nombre"].lower()))
+    sin_definir = sum(1 for x in obra_hoy if x["sin_definir"])
+    return {
+        "desde": desde, "hasta": hasta, "hoy": hoy,
+        "resumen": {
+            "activos": len(activos), "con_rol": con_rol, "sin_rol": len(activos) - con_rol, "varios_roles": varios,
+            "en_obra_hoy": len(obra_hoy), "en_obra_hoy_sin_definir": sin_definir,
+            "dias_periodo": dias_periodo,
+            "dias_sin_definir": sum(r["dias"] for r in salida_roles if r["especial"]),
+        },
+        "roles": salida_roles,
+        "sin_rol": sin_rol,
+        "en_obra_hoy": obra_hoy,
+    }

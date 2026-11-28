@@ -12555,6 +12555,20 @@ async def crear_funcion_personal(request: Request):
     return _funciones_ejecutar(lambda conn: personal_funciones.crear(conn, datos, perfil.get("usuario")))
 
 
+@app.get("/personal/funciones/informe")
+def informe_funciones_personal(request: Request, desde: str = "", hasta: str = ""):
+    """Indicadores por función / rol: dotación, en obra hoy (Tarja) y días / horas en obra del período."""
+    _requiere_panel(request, "logistica", "personal")
+    hoy = datetime.now(timezone(timedelta(hours=-3))).date()
+    try:
+        d = datetime.strptime(desde, "%Y-%m-%d").date() if desde else hoy.replace(day=1)
+        h = datetime.strptime(hasta, "%Y-%m-%d").date() if hasta else hoy
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Fecha inválida (use AAAA-MM-DD).")
+    return _funciones_ejecutar(lambda conn: personal_funciones.informe(conn, d.isoformat(), h.isoformat(), hoy.isoformat()),
+                               escritura=False)
+
+
 @app.put("/personal/funciones/{funcion_id}")
 async def actualizar_funcion_personal(request: Request, funcion_id: int):
     perfil = _requiere_panel(request, "logistica", "personal")
