@@ -165,6 +165,20 @@ SIN_ELEGIR = "Sin elegir"  # tiene varios roles y en la Tarja todavía no se eli
 SIN_ROL = "Sin rol"        # no tiene roles cargados en Personal
 MAX_DIAS_INFORME = 370
 
+# Ranking de operadores polivalentes: roles que NO son de equipo / operación y no suman en la cuenta (se muestran en
+# gris). Se comparan sin mayúsculas ni acentos («Técnico HyS» = «Tecnico HyS»). Editar acá para cambiar la lista.
+ROLES_NO_EQUIPO = ("Supervisor", "Jefe de Obra", "Tecnico HyS", "Mecánico", "Ayudante Tareas Generales")
+
+
+def _plegar(s):
+    import unicodedata
+    s = unicodedata.normalize("NFKD", " ".join(str(s or "").split()).lower())
+    return "".join(c for c in s if not unicodedata.combining(c))
+
+
+def es_rol_de_equipo(nombre):
+    return _plegar(nombre) not in {_plegar(x) for x in ROLES_NO_EQUIPO}
+
 
 def _rol_en(roles_tarja, funciones, fecha):
     """Misma regla que la Tarja (tarja.js › rolEn): el último rol elegido en la tarja hasta esa fecha; si nunca se
@@ -179,12 +193,16 @@ def _rol_en(roles_tarja, funciones, fecha):
     return funciones[0]["id"] if len(funciones) == 1 else None
 
 
-def informe(conn, desde, hasta, hoy):
+def informe(conn, desde, hasta, hoy, sitio=None):
     """Indicadores por función / rol.
     - Dotación (hoy, personal activo): cuántos tienen cada rol, cuántos solo ese, sin rol, con varios.
     - En obra hoy: operadores activos cargados en un centro de costo en la Tarja, por el rol con el que trabajan.
     - Período [desde, hasta]: días en obra (días de la Tarja con centro de costo), horas efectivas y operadores
-      distintos, por rol con el que trabajaron cada día (incluye a los que hoy están inactivos)."""
+      distintos, por rol con el que trabajaron cada día (incluye a los que hoy están inactivos).
+    - Detalle por rol (roles[i].detalle): una fila por persona, que suma exactamente los números de la fila
+      (ver verificar_detalle). Ranking de operadores polivalentes (ranking).
+    sitio = clave de proyectos_habilitacion: solo el personal con habilitación cargada en ese sitio (vigente o no),
+    igual que el filtro Sitio de la pantalla Personal. Sin sitio = todos (los números no cambian)."""
     if desde > hasta:
         desde, hasta = hasta, desde
     from datetime import date as _date
@@ -193,6 +211,12 @@ def informe(conn, desde, hasta, hoy):
 
     personas = {str(r[0]): {"legajo": str(r[0]), "nombre": r[1] or "", "activo": r[2]} for r in conn.execute(
         "SELECT legajo, nombre, UPPER(TRIM(COALESCE(activo, ''))) = 'ACTIVO' FROM personal").fetchall()}
+    permitidos = None
+    if sitio:
+        permitidos = {str(r[0]) for r in conn.execute(
+            """SELECT ph.legajo FROM personal_habilitaciones ph JOIN proyectos_habilitacion p ON p.id = ph.proyecto_id
+                WHERE p.clave = ?""", (sitio,)).fetchall()}
+        personas = {k: v for k, v in personas.items() if k in permitidos}
     funciones = por_legajo(conn)
     roles_tarja = {}
     for legajo, d, fid in conn.execute("SELECT legajo, desde, funcion_id FROM tarja_roles ORDER BY desde").fetchall():
@@ -202,7 +226,8 @@ def informe(conn, desde, hasta, hoy):
 
     def fila(fid, nombre, activo=1):
         return {"id": fid, "nombre": nombre, "activo": activo, "asignados": 0, "unico": 0,
-                "en_obra_hoy": 0, "obras_hoy": {}, "dias": 0, "horas": 0.0, "operadores": set()}
+                "en_obra_hoy": 0, "obras_hoy": {}, "dias": 0, "horas": 0.0, "operadores": set(),
+                "por_legajo": {}}  # legajo → {"dias", "horas"} con este rol en el período
 
     filas = {fid: fila(fid, f["nombre"], f["activo"]) for fid, f in catalogo.items()}
     filas[SIN_ELEGIR] = fila(None, SIN_ELEGIR)
@@ -233,11 +258,15 @@ def informe(conn, desde, hasta, hoy):
     # Días en obra del período (y de hoy, aunque quede fuera del período).
     dias_periodo = 0
     obra_hoy = []
+    hoy_de = {}     # legajo → {"obra", "clave"} (activos en obra hoy; la Tarja tiene un registro por legajo y día)
+    totales = {}    # legajo → {"horas", "claves"}: todo el período, con cualquier rol (ranking)
     for legajo, fecha, cc, horas in conn.execute(
             """SELECT legajo, fecha, centro_costo_id, COALESCE(horas_efectivas, 0) FROM tarja_registros
                 WHERE centro_costo_id IS NOT NULL AND ((fecha BETWEEN ? AND ?) OR fecha = ?)""",
             (desde, hasta, hoy)).fetchall():
         legajo = str(legajo)
+        if permitidos is not None and legajo not in permitidos:
+            continue
         k = clave(legajo, fecha)
         if desde <= fecha <= hasta:
             r = filas[k]
@@ -245,15 +274,58 @@ def informe(conn, desde, hasta, hoy):
             r["horas"] += float(horas or 0)
             r["operadores"].add(legajo)
             dias_periodo += 1
+            d = r["por_legajo"].setdefault(legajo, {"dias": 0, "horas": 0.0})
+            d["dias"] += 1
+            d["horas"] += float(horas or 0)
+            t = totales.setdefault(legajo, {"horas": 0.0, "claves": set()})
+            t["horas"] += float(horas or 0)
+            t["claves"].add(k)
         if fecha == hoy and personas.get(legajo, {}).get("activo"):
             r = filas[k]
             r["en_obra_hoy"] += 1
             obra = centros.get(cc, f"CC {cc}")
             r["obras_hoy"][obra] = r["obras_hoy"].get(obra, 0) + 1
             p = personas[legajo]
+            hoy_de[legajo] = {"obra": obra, "clave": k}
             obra_hoy.append({"legajo": legajo, "nombre": p["nombre"], "obra": obra,
                              "rol": filas[k]["nombre"], "sin_definir": k in (SIN_ELEGIR, SIN_ROL),
                              "funciones": texto(funciones.get(legajo, []))})
+
+    def detalle_de(k):
+        """Personas de la fila k. grupo: «ficha» = activo con el rol cargado (Sin rol: activo sin roles; Sin elegir:
+        con varios roles) → son «Con el rol»; «sin_cargar» = trabajó (o está hoy) con el rol en la Tarja y no lo tiene
+        en Personal; «inactivo» = tiene el rol, hoy está inactivo y trabajó con él en el período."""
+        r = filas[k]
+        miembros = set(r["por_legajo"]) | {lg for lg, h in hoy_de.items() if h["clave"] == k}
+        if k == SIN_ROL:
+            miembros |= {p["legajo"] for p in activos if not funciones.get(p["legajo"])}
+        elif k != SIN_ELEGIR:
+            miembros |= {p["legajo"] for p in activos if any(f["id"] == k for f in funciones.get(p["legajo"], []))}
+        salida = []
+        for legajo in miembros:
+            p = personas.get(legajo) or {"nombre": "", "activo": 0}
+            fs = funciones.get(legajo, [])
+            if k == SIN_ROL:
+                tiene = not fs
+            elif k == SIN_ELEGIR:
+                tiene = len(fs) > 1
+            else:
+                tiene = any(f["id"] == k for f in fs)
+            d = r["por_legajo"].get(legajo, {"dias": 0, "horas": 0.0})
+            h = hoy_de.get(legajo)
+            salida.append({
+                "legajo": legajo, "nombre": p["nombre"], "activo": bool(p["activo"]),
+                "grupo": "sin_cargar" if not tiene else ("ficha" if p["activo"] else "inactivo"),
+                "solo_este": k not in (SIN_ELEGIR, SIN_ROL) and tiene and len(fs) == 1,
+                "dias": d["dias"], "horas": round(d["horas"], 1),
+                "obra_hoy": h["obra"] if h else None,
+                "hoy_con_este_rol": bool(h and h["clave"] == k),
+                "rol_hoy": filas[h["clave"]]["nombre"] if h else None,
+                "otros_roles": [f["nombre"] for f in fs if f["id"] != k],
+            })
+        orden = {"ficha": 0, "sin_cargar": 1, "inactivo": 2}
+        salida.sort(key=lambda x: (orden[x["grupo"]], -x["horas"], x["nombre"].lower(), x["legajo"]))
+        return salida
 
     salida_roles = []
     for k, r in filas.items():
@@ -267,8 +339,29 @@ def informe(conn, desde, hasta, hoy):
             "obras_hoy": [{"obra": o, "cantidad": n} for o, n in sorted(r["obras_hoy"].items(), key=lambda x: (-x[1], x[0]))],
             "dias": r["dias"], "horas": round(r["horas"], 1), "operadores": len(r["operadores"]),
             "pct_dias": round(100.0 * r["dias"] / dias_periodo, 1) if dias_periodo else 0.0,
+            "detalle": detalle_de(k),
         })
     salida_roles.sort(key=lambda x: (x["especial"], -x["dias"], -x["asignados"], x["nombre"].lower()))
+
+    # Ranking de operadores polivalentes: personal activo; solo cuentan roles de equipo (fuera ROLES_NO_EQUIPO).
+    nombres = {fid: f["nombre"] for fid, f in catalogo.items()}
+    ranking = []
+    for p in activos:
+        fs = funciones.get(p["legajo"], [])
+        t = totales.get(p["legajo"], {"horas": 0.0, "claves": set()})
+        operados = {k for k in t["claves"] if k not in (SIN_ELEGIR, SIN_ROL)}
+        habilitados = [f for f in fs if es_rol_de_equipo(f["nombre"])]
+        operados_equipo = [k for k in operados if es_rol_de_equipo(nombres.get(k, ""))]
+        if not habilitados and not operados_equipo:
+            continue
+        en_ficha = {f["id"] for f in fs}
+        chips = [{"nombre": f["nombre"], "equipo": es_rol_de_equipo(f["nombre"]), "en_ficha": True,
+                  "operado": f["id"] in operados} for f in fs]
+        chips += [{"nombre": nombres[k], "equipo": es_rol_de_equipo(nombres[k]), "en_ficha": False, "operado": True}
+                  for k in sorted(operados - en_ficha, key=lambda x: nombres[x].lower())]
+        ranking.append({"legajo": p["legajo"], "nombre": p["nombre"], "roles_habilitados": len(habilitados),
+                        "equipos_operados": len(operados_equipo), "horas": round(t["horas"], 1), "roles": chips})
+    ranking.sort(key=lambda x: (-x["roles_habilitados"], -x["horas"], x["nombre"].lower(), x["legajo"]))
 
     dias_sin_rol = {}
     for legajo, n in conn.execute(
@@ -281,7 +374,7 @@ def informe(conn, desde, hasta, hoy):
     obra_hoy.sort(key=lambda x: (not x["sin_definir"], x["obra"].lower(), x["rol"].lower(), x["nombre"].lower()))
     sin_definir = sum(1 for x in obra_hoy if x["sin_definir"])
     return {
-        "desde": desde, "hasta": hasta, "hoy": hoy,
+        "desde": desde, "hasta": hasta, "hoy": hoy, "sitio": sitio or None,
         "resumen": {
             "activos": len(activos), "con_rol": con_rol, "sin_rol": len(activos) - con_rol, "varios_roles": varios,
             "en_obra_hoy": len(obra_hoy), "en_obra_hoy_sin_definir": sin_definir,
@@ -291,4 +384,33 @@ def informe(conn, desde, hasta, hoy):
         "roles": salida_roles,
         "sin_rol": sin_rol,
         "en_obra_hoy": obra_hoy,
+        "ranking": ranking,
+        "roles_no_equipo": list(ROLES_NO_EQUIPO),
     }
+
+
+def verificar_detalle(resultado):
+    """Comprueba que el detalle de cada fila coincide con los números de la fila. Devuelve las diferencias ([] = ok).
+    «ficha» = Con el rol (salvo Sin elegir, que no lo muestra) · «ficha» con solo_este = Solo este · con días > 0 = Operadores ·
+    suma de días = Días en obra · suma de horas ≈ Horas (redondeo) · hoy_con_este_rol = En obra hoy."""
+    errores = []
+    for r in resultado["roles"]:
+        det = r["detalle"]
+        chequeos = [
+            ("operadores", r["operadores"], sum(1 for x in det if x["dias"] > 0)),
+            ("dias", r["dias"], sum(x["dias"] for x in det)),
+            ("en_obra_hoy", r["en_obra_hoy"], sum(1 for x in det if x["hoy_con_este_rol"])),
+        ]
+        if r["nombre"] != SIN_ELEGIR or not r["especial"]:
+            chequeos.append(("asignados", r["asignados"], sum(1 for x in det if x["grupo"] == "ficha")))
+        if not r["especial"]:
+            chequeos.append(("unico", r["unico"], sum(1 for x in det if x["solo_este"] and x["grupo"] == "ficha")))
+        for campo, esperado, obtenido in chequeos:
+            if esperado != obtenido:
+                errores.append(f"{r['nombre']}: {campo} = {esperado}, detalle = {obtenido}")
+        horas = sum(x["horas"] for x in det)
+        if abs(horas - r["horas"]) > 0.05 * len(det) + 0.051:
+            errores.append(f"{r['nombre']}: horas = {r['horas']}, detalle = {round(horas, 1)}")
+        if len({x["legajo"] for x in det}) != len(det):
+            errores.append(f"{r['nombre']}: legajos repetidos en el detalle")
+    return errores

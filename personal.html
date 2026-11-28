@@ -8,6 +8,24 @@
   <link rel="icon" href="/Imagenes/smg-icono-192.png">
   <link rel="stylesheet" href="/ui/app.css">
   <script src="/ui/shell.js"></script>
+  <style>
+    /* Informe de roles: filas desplegables y ranking */
+    .ir-rol-row { cursor: pointer; }
+    .ir-tog { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; border-radius: 4px; }
+    .ir-tog:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .ir-tog .ir-ico { display: inline-block; width: 1em; color: var(--text-muted); }
+    tr.ir-det-row > td { padding: 0 0 var(--s3) var(--s5); background: var(--surface-2); white-space: normal; overflow: visible; }
+    .ir-det { overflow: auto; max-height: 420px; }
+    .ir-det table { width: 100%; }
+    .ir-det tr.ir-grupo td { font-weight: 600; color: var(--text-muted); font-size: 12px; padding-top: var(--s3); }
+    .ir-det tr.ir-grupo.ir-alerta td { color: var(--warning-text); }
+    .ir-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+    .ir-chips .chip { height: 20px; font-size: 11px; }
+    .chip.ir-sin-cargar { border-style: dashed; }
+    .ir-rk-head { flex-wrap: wrap; }
+    #ir-rk-orden button { white-space: nowrap; }
+    .ir-rk-pie { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; padding: var(--s2) var(--s4) var(--s3); }
+  </style>
 </head>
 
 <body data-titulo="Personal">
@@ -240,11 +258,27 @@
       <p class="help">Dotación y «en obra hoy» toman el personal activo. Los días y horas del período salen de la Tarja (días cargados en un centro de costo), con el rol con el que trabajó cada operador ese día: el elegido en la Tarja o, si tiene un solo rol, ese. «Sin elegir» = tiene varios roles y no se eligió en la Tarja; «Sin rol» = no tiene roles en Personal.</p>
       <section class="kpis kpis-tight" aria-label="Indicadores de roles" id="ir-kpis"></section>
       <section class="card">
-        <div class="card-head"><h2 class="card-title">Por función / rol</h2><span class="help" id="ir-periodo"></span></div>
-        <div class="table-wrap"><table class="tbl tbl-static tbl-auto"><thead><tr>
+        <div class="card-head"><h2 class="card-title">Por función / rol</h2><span class="help" id="ir-periodo"></span><span class="spacer"></span>
+          <button type="button" class="btn btn-sm btn-ghost" id="ir-expandir" aria-controls="ir-roles">Expandir todo</button></div>
+        <div class="table-wrap"><table class="tbl tbl-static tbl-auto" id="ir-tabla-roles"><thead><tr>
           <th>Función / rol</th><th class="num" title="Personal activo que tiene este rol en Personal">Con el rol</th><th class="num" title="Personal activo que tiene solo este rol">Solo este</th>
           <th class="num">En obra hoy</th><th>Obras hoy</th><th class="num">Días en obra</th><th class="num">% días</th><th class="num">Horas</th><th class="num" title="Operadores distintos que trabajaron con este rol en el período">Operadores</th>
         </tr></thead><tbody id="ir-roles"></tbody></table></div>
+      </section>
+      <section class="card">
+        <div class="card-head ir-rk-head"><h2 class="card-title">Ranking de operadores polivalentes</h2><span class="help" id="ir-rk-help"></span><span class="spacer"></span>
+          <div class="seg" role="group" aria-label="Ordenar el ranking" id="ir-rk-orden">
+            <button type="button" data-rk-orden="habilitados" aria-pressed="true">Por roles habilitados</button>
+            <button type="button" data-rk-orden="operados" aria-pressed="false">Por equipos operados en el período</button>
+          </div></div>
+        <div class="table-wrap"><table class="tbl tbl-static tbl-auto"><thead><tr>
+          <th class="num">Posición</th><th class="num">Legajo</th><th>Nombre</th>
+          <th class="num" title="Roles de equipo / operación cargados en la ficha de Personal">Roles habilitados</th>
+          <th class="num" title="Roles de equipo distintos con los que trabajó en el período, según la Tarja">Equipos operados</th>
+          <th class="num" title="Horas efectivas en obra del período, con cualquier rol">Horas</th><th>Roles</th>
+        </tr></thead><tbody id="ir-ranking"></tbody></table></div>
+        <div class="ir-rk-pie"><button type="button" class="btn btn-sm btn-ghost" id="ir-rk-todos" hidden>Ver todos</button><span class="spacer"></span>
+          <span class="help ir-chips"><span class="chip chip-accent">operado en el período</span><span class="chip">habilitado</span><span class="chip chip-warn ir-sin-cargar">operado sin tenerlo cargado</span><span class="chip chip-muted">no cuenta</span></span></div>
       </section>
       <section class="grid-cards">
         <article class="card">
@@ -945,6 +979,7 @@ async function abrirInformeRoles() {
 }
 async function cargarInformeRoles() {
   const q = new URLSearchParams({ desde: $("#ir-desde").value, hasta: $("#ir-hasta").value });
+  if (S.sitio) q.set("sitio", S.sitio);   // mismo filtro Sitio de la página
   $("#ir-roles").innerHTML = '<tr><td colspan="9"><span class="skel" style="width:60%"></span></td></tr>';
   try { INFORME = await pedirJson(`/personal/funciones/informe?${q}`); pintarInformeRoles(); }
   catch (e) { toast(e.message, "error"); $("#ir-roles").innerHTML = '<tr><td colspan="9"><div class="empty-state">No se pudo cargar el informe.</div></td></tr>'; }
@@ -963,15 +998,22 @@ function pintarInformeRoles() {
     kpiHtml("En obra hoy", fmtNum(s.en_obra_hoy), s.en_obra_hoy_sin_definir ? `${fmtNum(s.en_obra_hoy_sin_definir)} sin rol definido` : "todos con rol definido"),
     kpiHtml("Días en obra con rol", `${pct(diasDef, s.dias_periodo)}%`, `${fmtNum(diasDef)} de ${fmtNum(s.dias_periodo)} días del período`, pct(diasDef, s.dias_periodo)),
   ].join("");
-  $("#ir-periodo").textContent = `período ${ddmmaaaa(r.desde)} – ${ddmmaaaa(r.hasta)} · hoy ${ddmmaaaa(r.hoy)}`;
-  $("#ir-roles").innerHTML = r.roles.map((x) => `<tr>
-    <td>${x.especial ? `<i class="muted">${escapeHtml(x.nombre)}</i>` : escapeHtml(x.nombre)}${x.activo ? "" : ' <span class="chip chip-muted">Desactivada</span>'}</td>
+  const sitioNombre = r.sitio ? ` · sitio ${S.sitios.find((s) => s.clave === r.sitio)?.nombre || r.sitio}` : "";
+  $("#ir-periodo").textContent = `período ${ddmmaaaa(r.desde)} – ${ddmmaaaa(r.hasta)} · hoy ${ddmmaaaa(r.hoy)}${sitioNombre}`;
+  $("#ir-roles").innerHTML = r.roles.map((x, i) => {
+    const abierto = IR_ABIERTOS.has(claveRol(x));
+    return `<tr class="ir-rol-row" data-ir-rol="${i}">
+    <td><button type="button" class="ir-tog" aria-expanded="${abierto}" aria-controls="ir-det-${i}" title="Ver operadores"><span class="ir-ico" aria-hidden="true">${abierto ? "▾" : "▸"}</span>${x.especial ? `<i class="muted">${escapeHtml(x.nombre)}</i>` : escapeHtml(x.nombre)}</button>${x.activo ? "" : ' <span class="chip chip-muted">Desactivada</span>'}</td>
     <td class="num">${x.nombre === "Sin elegir" ? "—" : fmtNum(x.asignados)}</td><td class="num">${x.especial ? "—" : fmtNum(x.unico)}</td>
     <td class="num">${fmtNum(x.en_obra_hoy)}</td>
     <td>${x.obras_hoy.map((o) => `${escapeHtml(o.obra)} <b>${o.cantidad}</b>`).join(" · ") || '<span class="muted">—</span>'}</td>
     <td class="num">${fmtNum(x.dias)}</td><td class="num">${x.pct_dias.toLocaleString("es-AR")}%</td>
-    <td class="num">${fmtNum(x.horas)}</td><td class="num">${fmtNum(x.operadores)}</td></tr>`).join("")
+    <td class="num">${fmtNum(x.horas)}</td><td class="num">${fmtNum(x.operadores)}</td></tr>
+    <tr class="ir-det-row" id="ir-det-${i}"${abierto ? "" : " hidden"}><td colspan="9">${abierto ? detalleRolHtml(x) : ""}</td></tr>`;
+  }).join("")
     || '<tr><td colspan="9"><div class="empty-state">No hay funciones cargadas.</div></td></tr>';
+  pintarBotonExpandir();
+  pintarRanking();
   const hoySin = r.en_obra_hoy.filter((x) => x.sin_definir);
   $("#ir-hoy-cant").textContent = `${hoySin.length} de ${r.en_obra_hoy.length}`;
   $("#ir-hoy").innerHTML = hoySin.map((x) => `<tr data-ir-legajo="${escapeHtml(x.legajo)}" style="cursor:pointer">
@@ -982,13 +1024,103 @@ function pintarInformeRoles() {
     <td class="num mono">${escapeHtml(x.legajo)}</td><td>${escapeHtml(x.nombre)}</td><td class="num">${fmtNum(x.dias)}</td></tr>`).join("")
     || '<tr><td colspan="3"><div class="empty-state">Todo el personal activo tiene rol.</div></td></tr>';
 }
+// Filas desplegables «Por función / rol»: operadores de cada rol (vienen calculados en roles[i].detalle).
+const IR_ABIERTOS = new Set();   // claves de las filas abiertas (se mantienen al cambiar período / sitio)
+const claveRol = (x) => (x.id != null ? `id${x.id}` : x.nombre);
+const IR_GRUPOS = { sin_cargar: "Trabajó con el rol pero no lo tiene cargado", inactivo: "Hoy inactivos · trabajaron con el rol en el período" };
+function tituloGrupoFicha(x) {
+  if (x.nombre === "Sin rol" && x.especial) return "Activos sin roles en Personal";
+  if (x.nombre === "Sin elegir" && x.especial) return "Con varios roles y sin elegir en la Tarja";
+  return "Activos con el rol en Personal";
+}
+const tituloGrupo = (x, g) => (g === "ficha" ? tituloGrupoFicha(x) : IR_GRUPOS[g]);
+function detalleRolHtml(x) {
+  const det = x.detalle || [];
+  const vacio = x.especial ? "Nadie en esta situación en el período." : "Ningún operador activo tiene este rol.";
+  if (!det.length) return `<div class="empty-state">${vacio}</div>`;
+  let filas = "", grupo = null;
+  det.forEach((p) => {
+    if (p.grupo !== grupo) {
+      grupo = p.grupo;
+      filas += `<tr class="ir-grupo${grupo === "sin_cargar" ? " ir-alerta" : ""}"><td colspan="7">${escapeHtml(tituloGrupo(x, grupo))} · ${det.filter((d) => d.grupo === grupo).length}</td></tr>`;
+    }
+    const hoy = p.obra_hoy
+      ? `Sí · ${escapeHtml(p.obra_hoy)}${p.hoy_con_este_rol ? "" : ` <span class="muted">(como ${escapeHtml(p.rol_hoy || "")})</span>`}`
+      : '<span class="muted">No</span>';
+    const otros = p.otros_roles.map((n) => `<span class="chip">${escapeHtml(n)}</span>`).join("") || '<span class="muted">—</span>';
+    filas += `<tr data-ir-legajo="${escapeHtml(p.legajo)}" style="cursor:pointer" title="Abrir la ficha">
+      <td class="num mono">${escapeHtml(p.legajo)}</td>
+      <td>${escapeHtml(p.nombre)}${p.activo ? "" : ' <span class="chip chip-muted">Inactivo</span>'}</td>
+      <td>${x.especial ? '<span class="muted">—</span>' : p.solo_este ? "Sí" : "No"}</td>
+      <td>${hoy}</td><td class="num">${fmtNum(p.dias)}</td><td class="num">${fmtNum(p.horas)}</td>
+      <td><div class="ir-chips">${otros}</div></td></tr>`;
+  });
+  const nota = !x.especial && !det.some((p) => p.grupo === "ficha") ? `<div class="empty-state">${vacio}</div>` : "";
+  return `<div class="ir-det">${nota}<table class="tbl tbl-static tbl-auto" data-sin-anchos><thead><tr>
+    <th class="num">Legajo</th><th>Nombre</th><th>¿Solo este rol?</th><th>En obra hoy</th>
+    <th class="num" title="Días en obra con este rol en el período">Días con el rol</th>
+    <th class="num" title="Horas efectivas con este rol en el período">Horas con el rol</th>
+    <th>${x.especial ? "Roles en Personal" : "Otros roles"}</th></tr></thead><tbody>${filas}</tbody></table></div>`;
+}
+function abrirRol(i, abrir) {
+  const x = INFORME && INFORME.roles[i];
+  if (!x) return;
+  const k = claveRol(x);
+  if (abrir === undefined) abrir = !IR_ABIERTOS.has(k);
+  if (abrir) IR_ABIERTOS.add(k); else IR_ABIERTOS.delete(k);
+  const tog = $(`#ir-roles tr[data-ir-rol="${i}"] .ir-tog`), det = $(`#ir-det-${i}`);
+  if (tog) { tog.setAttribute("aria-expanded", String(abrir)); tog.querySelector(".ir-ico").textContent = abrir ? "▾" : "▸"; }
+  if (det) { det.hidden = !abrir; det.firstElementChild.innerHTML = abrir ? detalleRolHtml(x) : ""; }
+}
+const todosAbiertos = () => !!INFORME && INFORME.roles.length > 0 && INFORME.roles.every((x) => IR_ABIERTOS.has(claveRol(x)));
+function pintarBotonExpandir() {
+  const b = $("#ir-expandir"), todos = todosAbiertos();
+  b.textContent = todos ? "Contraer todo" : "Expandir todo";
+  b.setAttribute("aria-expanded", String(todos));
+  b.disabled = !(INFORME && INFORME.roles.length);
+}
+function expandirTodo() {
+  if (!INFORME) return;
+  const abrir = !todosAbiertos();
+  INFORME.roles.forEach((_, i) => abrirRol(i, abrir));
+  pintarBotonExpandir();
+}
+
+// Ranking de operadores polivalentes (calculado en el servidor; acá solo se ordena y se recorta al top 10).
+const IR_RK = { orden: "habilitados", todos: false, top: 10 };
+function rankingOrdenado() {
+  const campo = IR_RK.orden === "operados" ? "equipos_operados" : "roles_habilitados";
+  return [...(INFORME.ranking || [])].sort((a, b) => (b[campo] - a[campo]) || (b.horas - a.horas)
+    || collator.compare(a.nombre, b.nombre) || collator.compare(a.legajo, b.legajo));
+}
+function chipRolRanking(c) {
+  if (!c.equipo) return `<span class="chip chip-muted" title="No cuenta en el ranking (no es rol de equipo)">${escapeHtml(c.nombre)}</span>`;
+  if (!c.en_ficha) return `<span class="chip chip-warn ir-sin-cargar" title="Operó con este rol en el período sin tenerlo cargado en Personal">${escapeHtml(c.nombre)}</span>`;
+  if (c.operado) return `<span class="chip chip-accent" title="Lo operó en el período">${escapeHtml(c.nombre)}</span>`;
+  return `<span class="chip">${escapeHtml(c.nombre)}</span>`;
+}
+function pintarRanking() {
+  const r = INFORME, lista = rankingOrdenado();
+  $$("#ir-rk-orden [data-rk-orden]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.rkOrden === IR_RK.orden)));
+  $("#ir-rk-help").textContent = `personal activo · no cuentan: ${(r.roles_no_equipo || []).join(", ")}`;
+  const ver = IR_RK.todos ? lista : lista.slice(0, IR_RK.top);
+  $("#ir-ranking").innerHTML = ver.map((x, i) => `<tr data-ir-legajo="${escapeHtml(x.legajo)}" style="cursor:pointer" title="Abrir la ficha">
+    <td class="num">${i + 1}</td><td class="num mono">${escapeHtml(x.legajo)}</td><td>${escapeHtml(x.nombre)}</td>
+    <td class="num">${fmtNum(x.roles_habilitados)}</td><td class="num">${fmtNum(x.equipos_operados)}</td><td class="num">${fmtNum(x.horas)}</td>
+    <td><div class="ir-chips">${x.roles.map(chipRolRanking).join("")}</div></td></tr>`).join("")
+    || '<tr><td colspan="7"><div class="empty-state">Ningún operador activo tiene roles de equipo cargados ni los operó en el período.</div></td></tr>';
+  const b = $("#ir-rk-todos");
+  b.hidden = lista.length <= IR_RK.top;
+  b.textContent = IR_RK.todos ? `Ver solo los primeros ${IR_RK.top}` : `Ver todos (${fmtNum(lista.length)})`;
+}
+
 function exportarInformeRoles() {
   if (!INFORME) return;
   const r = INFORME;
   const esc = (s) => { s = String(s ?? ""); if (/^[=+@]/.test(s)) s = `'${s}`; return /[";\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const num = (v) => String(v ?? 0).replace(".", ",");
   const lineas = [
-    [`Informe de roles · período ${ddmmaaaa(r.desde)} a ${ddmmaaaa(r.hasta)} · hoy ${ddmmaaaa(r.hoy)}`],
+    [`Informe de roles · período ${ddmmaaaa(r.desde)} a ${ddmmaaaa(r.hasta)} · hoy ${ddmmaaaa(r.hoy)}${r.sitio ? ` · sitio ${S.sitios.find((s) => s.clave === r.sitio)?.nombre || r.sitio}` : ""}`],
     [],
     ["Función / rol", "Con el rol (activos)", "Solo este rol", "En obra hoy", "Obras hoy", "Días en obra", "% días", "Horas", "Operadores"],
     ...r.roles.map((x) => [x.nombre, x.nombre === "Sin elegir" ? "" : x.asignados, x.especial ? "" : x.unico, x.en_obra_hoy, x.obras_hoy.map((o) => `${o.obra} (${o.cantidad})`).join(" | "), x.dias, num(x.pct_dias), num(x.horas), x.operadores]),
@@ -998,6 +1130,16 @@ function exportarInformeRoles() {
     [],
     ["Activos sin rol", "Legajo", "Días en obra (período)"],
     ...r.sin_rol.map((x) => [x.nombre, x.legajo, x.dias]),
+    [],
+    ["Operadores por rol"],
+    ["Función / rol", "Situación", "Legajo", "Nombre", "Activo", "Solo este rol", "En obra hoy", "Obra hoy", "Rol hoy", "Días con el rol", "Horas con el rol", "Otros roles"],
+    ...r.roles.flatMap((x) => (x.detalle || []).map((p) => [x.nombre, tituloGrupo(x, p.grupo), p.legajo, p.nombre, p.activo ? "Sí" : "No",
+      x.especial ? "" : (p.solo_este ? "Sí" : "No"), p.obra_hoy ? "Sí" : "No", p.obra_hoy || "", p.rol_hoy || "", p.dias, num(p.horas), p.otros_roles.join(" | ")])),
+    [],
+    [`Ranking polivalentes (${IR_RK.orden === "operados" ? "por equipos operados en el período" : "por roles habilitados"}; no cuentan: ${(r.roles_no_equipo || []).join(", ")})`],
+    ["Posición", "Legajo", "Nombre", "Roles habilitados", "Equipos operados en el período", "Horas del período", "Roles"],
+    ...rankingOrdenado().map((x, i) => [i + 1, x.legajo, x.nombre, x.roles_habilitados, x.equipos_operados, num(x.horas),
+      x.roles.map((c) => c.nombre + (!c.equipo ? " (no cuenta)" : !c.en_ficha ? " (operado sin cargar)" : "")).join(" | ")]),
   ];
   const csv = "﻿" + lineas.map((l) => l.map(esc).join(";")).join("\r\n");
   const a = document.createElement("a");
@@ -1115,6 +1257,12 @@ function enlazar() {
   $("#ir-exportar").addEventListener("click", exportarInformeRoles);
   $("#modal-informe-roles").addEventListener("click", (e) => {
     if (e.target.closest("[data-cerrar-informe]") || e.target === e.currentTarget) { cerrarInformeRoles(); return; }
+    if (e.target.closest("#ir-expandir")) { expandirTodo(); return; }
+    const rk = e.target.closest("[data-rk-orden]");
+    if (rk) { IR_RK.orden = rk.dataset.rkOrden; pintarRanking(); return; }
+    if (e.target.closest("#ir-rk-todos")) { IR_RK.todos = !IR_RK.todos; pintarRanking(); return; }
+    const fila = e.target.closest("tr[data-ir-rol]");
+    if (fila) { abrirRol(+fila.dataset.irRol); pintarBotonExpandir(); return; }
     const tr = e.target.closest("tr[data-ir-legajo]");
     if (tr) { cerrarInformeRoles(); abrirDrawerEmpleado(tr.dataset.irLegajo); } // asignarle roles desde la ficha
   });
