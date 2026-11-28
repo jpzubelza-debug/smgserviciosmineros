@@ -1312,7 +1312,7 @@
     if (fs.length < 2 || !puedeCargar()) return ` <span class="muted">· ${e(rol(x, f))}</span>`;
     const act = rolEn(x, f);
     const ops = act && !fs.some((k) => k.id === act.id) ? [...fs, act] : fs;
-    return ` · <select class="chip-select tjm-rol${act ? '' : ' on'}" data-legajo="${e(x.legajo)}" data-fecha="${f}" aria-label="Rol de ${e(x.nombre)} en este turno" title="Rol en este turno (queda para los siguientes hasta que se cambie)" style="height:22px;padding-top:0;padding-bottom:0;font-size:12px">
+    return ` · <select class="chip-select tjm-rol${act ? '' : ' on'}" data-legajo="${e(x.legajo)}" data-fecha="${f}" aria-label="Rol de ${e(x.nombre)} en este turno" title="Rol en este turno (queda para los siguientes hasta que se cambie)">
       ${act ? '' : '<option value="" selected>Elegir rol…</option>'}${ops.map((k) => `<option value="${k.id}" ${act && act.id === k.id ? 'selected' : ''}>${e(k.nombre)}</option>`).join('')}</select>`;
   }
   async function guardarRol(sel) {

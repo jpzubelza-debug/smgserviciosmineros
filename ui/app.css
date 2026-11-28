@@ -143,6 +143,12 @@ select option { background: var(--surface); color: var(--text); }
 }
 .chip-select:hover { border-color: var(--text-faint); color: var(--text); }
 .chip-select.on { border-color: var(--accent); color: var(--text); background-color: var(--accent-soft); }
+/* Selector dentro de un chip (p. ej. rol en la Tarja → Próximos movimientos): el .chip mide 22px con borde y
+   overflow:hidden, así que el selector tiene que entrar en el espacio interno para no quedar cortado arriba y abajo. */
+.chip > .chip-select, .chip-select.tjm-rol {
+  box-sizing: border-box; height: 18px; line-height: 16px; padding-top: 0; padding-bottom: 0;
+  padding-right: 22px; background-position: right 6px center; font-size: 11px; vertical-align: middle; flex: 0 0 auto;
+}
 .check { display: flex; align-items: center; gap: var(--s2); font-size: 13px; color: var(--text); cursor: pointer; }
 .check input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
 
