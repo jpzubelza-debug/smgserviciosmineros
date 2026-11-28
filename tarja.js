@@ -1117,6 +1117,66 @@
     return (!M.regimen || o.regimen === M.regimen) && (!b || `${o.legajo} ${o.nombre}`.toLowerCase().includes(b));
   }
 
+  /* Foto del día: el estado de cada operador en la fecha f, con las mismas reglas que los movimientos
+   * (entra el primer día del tramo; baja el último día con código de obra si después hay otro código cargado).
+   * Devuelve { cargado, antes, despues, filas }: cargado = algún operador tiene código ese día; antes/despues = el día
+   * con datos más cercano dentro de la consulta (para el aviso de fuera de período). Función pura. */
+  function foto(g, f, cat = categoria) {
+    const fechas = g.dias.map((d) => d.fecha);
+    const conDato = (o, x) => String(o.dias?.[x]?.c ?? '').trim() !== '';
+    const cargadas = fechas.filter((x) => g.operadores.some((o) => conDato(o, x)));
+    const cargado = cargadas.includes(f);
+    const antes = cargadas.filter((x) => x < f).pop() || null;
+    const despues = cargadas.find((x) => x > f) || null;
+    const filas = [];
+    g.operadores.forEach((o) => {
+      const t = tramos(fechas, o.dias);
+      const k = t.findIndex((x) => x.ini <= f && x.fin >= f);
+      if (k < 0) return;
+      const cur = t[k];
+      const real = (i, paso) => { let j = i + paso; while (j >= 0 && j < t.length && t[j].c === '') j += paso; return t[j] || null; };
+      const prev = real(k, -1);
+      const sig = real(k, 1);
+      const ccCerca = () => {
+        for (let j = k - 1; j >= 0; j -= 1) if (esCC(t[j].c)) return t[j].c;
+        for (let j = k + 1; j < t.length; j += 1) if (esCC(t[j].c)) return t[j].c;
+        return '';
+      };
+      const fila = { legajo: o.legajo, nombre: o.nombre, regimen: o.regimen, rol: o.rol || o.funcion || '', codigo: cur.c,
+        hasta: cur.fin, abierto: cur.abierto, entra: null, sale: null, de: prev ? prev.c : '', a: sig ? sig.c : '',
+        luegoHasta: sig ? sig.fin : null, luegoAbierto: sig ? sig.abierto : true };
+      if (esCC(cur.c)) {
+        fila.cc = cur.c;
+        if (cur.ini === f && k > 0 && fila.de !== cur.c) fila.entra = esCC(fila.de) ? 'traslado' : 'sube';
+        if (cur.fin === f && sig) fila.sale = esCC(sig.c) ? 'traslado' : 'baja';
+        fila.estado = fila.sale === 'traslado' || (!fila.sale && fila.entra === 'traslado') ? 'traslado'
+          : (fila.sale ? 'baja' : (fila.entra ? 'sube' : 'obra'));
+      } else {
+        fila.cc = ccCerca();
+        fila.estado = cur.c === '' ? 'sincargar' : (cat(cur.c) === 'DESCANSO' ? 'descanso' : 'otro');
+      }
+      filas.push(fila);
+    });
+    return { cargado, antes, despues, filas };
+  }
+
+  /* Totales de la foto por centro de costo. Dotación = al cierre del día: los que entran + los que siguen (sin los que bajan). */
+  function totalesFoto(filas) {
+    const t = { obra: 0, suben: 0, bajan: 0, trIn: 0, trOut: 0, descanso: 0, otros: 0, sincargar: 0, dotacion: 0 };
+    filas.forEach((r) => {
+      if (r.estado === 'obra') t.obra += 1;
+      if (r.entra === 'sube') t.suben += 1;
+      if (r.entra === 'traslado') t.trIn += 1;
+      if (r.sale === 'baja') t.bajan += 1;
+      if (r.sale === 'traslado') t.trOut += 1;
+      if (r.estado === 'descanso') t.descanso += 1;
+      if (r.estado === 'otro') t.otros += 1;
+      if (r.estado === 'sincargar') t.sincargar += 1;
+      if (r.estado === 'obra' || r.entra) t.dotacion += 1;
+    });
+    return t;
+  }
+
   const TIPOS = {
     sube: { txt: 'Sube', cls: 'up', grupo: 'subidas' },
     ingreso: { txt: 'Ingreso nuevo', cls: 'up', grupo: 'subidas' },
@@ -1157,12 +1217,12 @@
     try {
       if (!M.op) M.op = await api(`${API}/opciones`);
       if (!M.desde) M.desde = M.op.hoy;
-      const limite = sumar(M.desde, M.horizonte - 1);
+      const limite = sumar(M.desde, Math.max(M.horizonte, 1) - 1);
       const ini = sumar(M.desde, -ATRAS);
       // El servidor acepta hasta MAX_PERIODO días por consulta: el margen hacia adelante se recorta si hace falta.
       const fin = [sumar(limite, MARGEN), sumar(ini, MAX_PERIODO - 1)].sort()[0];
       const g = await api(`${API}/grilla?${new URLSearchParams({ desde: ini, hasta: fin })}`);
-      M.datos = { ...procesar(g, M.desde, limite), limite };
+      M.datos = { ...procesar(g, M.desde, limite), limite, foto: M.horizonte === 0 ? foto(g, M.desde) : null };
       M.cargado = clave;
     } catch (err) {
       cuerpo().innerHTML = `<section class="card"><div class="empty-state is-danger-text">${e(err.message)}</div></section>`;
@@ -1205,8 +1265,97 @@
       <span class="muted">${p.abierto ? `${dias}+ d` : `hasta ${corta(p.hasta)}`}</span></span>`;
   }
 
+  // ------------------------------------------------------------------ foto del día
+  const ESTADOS_FOTO = {
+    sube: { txt: 'Sube ese día', cls: 'chip-ok', orden: 1 },
+    obra: { txt: 'En obra', cls: 'chip-accent', orden: 2 },
+    traslado: { txt: 'Traslado', cls: 'chip-warn', orden: 3 },
+    baja: { txt: 'Baja ese día', cls: 'chip-bad', orden: 4 },
+    descanso: { txt: 'Descanso', cls: 'chip-muted', orden: 5 },
+    otro: { txt: 'Otro estado', cls: 'chip-warn', orden: 6 },
+    sincargar: { txt: 'Sin cargar', cls: 'chip-muted', orden: 7 },
+  };
+  const fCorta = (iso) => { const [y, m, d] = iso.split('-'); return `${d}/${m}/${y.slice(2)}`; };
+
+  function estadoFoto(r) {
+    if (r.estado === 'otro') { const k = codigo(r.codigo); return k ? k.descripcion : r.codigo; }
+    if (r.estado === 'traslado') return r.sale === 'traslado' ? `Traslado a ${r.a}` : `Traslado desde ${r.de}`;
+    if (r.estado === 'baja' && r.entra) return 'Sube y baja ese día';
+    return ESTADOS_FOTO[r.estado].txt;
+  }
+  /* Hasta cuándo sigue en ese estado y qué viene después. */
+  function hastaFoto(r) {
+    const tramo = (abierto, hasta) => (abierto ? 'sin fecha cargada' : `hasta ${corta(hasta)}`);
+    if (r.estado === 'sincargar') return '';
+    if (r.sale) return `${r.sale === 'traslado' ? 'en' : 'pasa a'} ${etiqueta(r.a)} · ${tramo(r.luegoAbierto, r.luegoHasta)}`;
+    const luego = r.abierto || !r.a ? '' : ` → ${etiqueta(r.a)}`;
+    return `${tramo(r.abierto, r.hasta)}${luego}`;
+  }
+  function filasFoto() {
+    const b = M.buscar.trim().toLowerCase();
+    return M.datos.foto.filas.filter((r) => (!M.regimen || r.regimen === M.regimen) && (!M.cc || r.cc === M.cc)
+      && (!b || `${r.legajo} ${r.nombre}`.toLowerCase().includes(b)))
+      .sort((a, c) => (Number(a.cc) || 1e9) - (Number(c.cc) || 1e9) || ESTADOS_FOTO[a.estado].orden - ESTADOS_FOTO[c.estado].orden
+        || a.nombre.localeCompare(c.nombre));
+  }
+
+  function renderFoto() {
+    const F = M.datos.foto;
+    const f = M.desde;
+    // Combo de centros de costo: los que aparecen ese día
+    const todos = [...new Set(F.filas.map((r) => r.cc).filter(Boolean))].sort((a, c) => Number(a) - Number(c));
+    $('tjm-cc').innerHTML = `<option value="">Todos los centros de costo</option>${todos.map((c) => `<option value="${e(c)}" ${c === M.cc ? 'selected' : ''}>${e(c)} - ${e(nombreCC(c))}</option>`).join('')}`;
+    if (!F.cargado) {
+      $('tjm-kpis').innerHTML = '';
+      const ref = F.antes && !F.despues ? ` El último día con datos es el ${fCorta(F.antes)}.`
+        : (F.despues && !F.antes ? ` El primer día con datos es el ${fCorta(F.despues)}.`
+          : (!F.antes && !F.despues ? ' No hay días cargados en los dos meses alrededor de esa fecha.' : ''));
+      cuerpo().innerHTML = `<div class="callout warn">${ic('alert')}<div><b>El ${larga(f)}/${f.slice(2, 4)} está fuera del período cargado en la tarja.</b>${ref} Elegí una fecha con datos cargados.</div></div>`;
+      return;
+    }
+    const filas = filasFoto();
+    const t = totalesFoto(filas);
+    const kpi = (v, l, h) => `<div class="card kpi" title="${e(h)}"><span class="kpi-label">${l}</span><span class="kpi-value">${v}</span></div>`;
+    $('tjm-kpis').innerHTML = kpi(t.dotacion, 'Dotación', 'Quedan en obra al cierre del día: suben + entran por traslado + siguen en obra (sin los que bajan)')
+      + kpi(t.obra, 'Siguen en obra', 'Ya estaban el día anterior y no bajan ese día')
+      + kpi(t.suben, 'Suben', 'Primer día en obra')
+      + kpi(t.bajan, 'Bajan', 'Último día en obra (se cruzan con los que suben)')
+      + kpi(t.trIn + t.trOut, 'Traslados', `${t.trIn} entran · ${t.trOut} salen a otro centro de costo`)
+      + kpi(t.descanso, 'En descanso', 'Código de descanso ese día; el centro de costo es el último trabajado');
+    if (!filas.length) {
+      cuerpo().innerHTML = `<section class="card"><div class="empty-state">No hay operadores el ${fCorta(f)} con estos filtros.</div></section>`;
+      return;
+    }
+    const ccs = [...new Set(filas.map((r) => r.cc))].sort((a, c) => (Number(a) || 1e9) - (Number(c) || 1e9));
+    const n = (v) => (v ? v : '<span class="muted">0</span>');
+    const resumen = ccs.map((cc) => {
+      const x = totalesFoto(filas.filter((r) => r.cc === cc));
+      return `<tr><td>${cc ? `<span class="chip-row"><i class="swatch" style="--cell:${e(colorCC(cc))}"></i><b>${e(cc)}</b> ${e(nombreCC(cc))}</span>` : '<span class="muted">Sin centro de costo</span>'}</td>
+        <td class="right"><b>${x.dotacion}</b></td><td class="right">${n(x.obra)}</td><td class="right">${n(x.suben)}</td><td class="right">${n(x.bajan)}</td>
+        <td class="right">${n(x.trIn + x.trOut)}</td><td class="right">${n(x.descanso)}</td><td class="right">${n(x.otros + x.sincargar)}</td></tr>`;
+    }).join('');
+    const det = filas.map((r) => `<tr><td>${r.cc ? `<b>${e(r.cc)}</b> <span class="muted">${e(nombreCC(r.cc))}</span>` : '<span class="muted">—</span>'}</td>
+      <td><b>${e(r.legajo)}</b> ${e(r.nombre)}${r.regimen !== 'Rotativo' ? ' <span class="muted">(diario)</span>' : ''}</td>
+      <td>${r.rol ? e(r.rol) : '<span class="muted">—</span>'}</td>
+      <td><span class="chip ${ESTADOS_FOTO[r.estado].cls}" title="Código del día: ${e(etiqueta(r.codigo))}">${e(estadoFoto(r))}</span></td>
+      <td class="muted">${e(hastaFoto(r))}</td></tr>`).join('');
+    cuerpo().innerHTML = `
+      <section class="card"><div class="card-head"><div><h3 class="card-title">Por centro de costo · ${larga(f)}</h3>
+        <p class="card-sub">${filas.length} operadores${M.regimen ? ` · solo ${M.regimen === 'Diario' ? 'diarios' : 'rotativos'}` : ''}</p></div></div>
+        <div class="table-scroll"><table class="tbl tbl-static tbl-auto"><thead><tr><th>Centro de costo</th><th class="right">Dotación</th><th class="right">En obra</th>
+          <th class="right">Suben</th><th class="right">Bajan</th><th class="right">Traslados</th><th class="right">Descanso</th><th class="right">Otros</th></tr></thead>
+        <tbody>${resumen}</tbody></table></div></section>
+      <section class="card"><div class="card-head"><div><h3 class="card-title">Estado de cada operador el ${fCorta(f)}</h3>
+        <p class="card-sub">Descanso y otros estados figuran en el último centro de costo trabajado</p></div></div>
+        <div class="table-scroll"><table class="tbl tbl-static tbl-auto"><thead><tr><th>Centro de costo</th><th>Operador</th><th>Rol</th><th>Estado</th><th>Hasta</th></tr></thead>
+        <tbody>${det}</tbody></table></div></section>`;
+  }
+
   function render() {
     if (!M.datos) return;
+    const esFoto = M.horizonte === 0;
+    if ($('tjm-ver')) $('tjm-ver').style.display = esFoto ? 'none' : '';
+    if (esFoto) { if (M.datos.foto) renderFoto(); else cargar(true); return; }
     const { movs, hayMov, base } = seleccion();
     const hoy = M.op.hoy;
 
@@ -1279,8 +1428,32 @@
   }
 
   // ------------------------------------------------------------------ exportar
+  function descargarCsv(filas, nombre) {
+    const csv = filas.map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
+    const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = nombre;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  function exportarFoto() {
+    if (!M.datos.foto.cargado) { toast('La fecha está fuera del período cargado: no hay nada para exportar.', 'error'); return; }
+    const enc = ['Fecha', 'Centro de costo', 'Proyecto', 'Legajo', 'Apellido y Nombre', 'Régimen', 'Rol', 'Estado', 'Código del día',
+      'Sigue así hasta', 'Después', 'Después hasta', 'Detalle'];
+    const filas = filasFoto().map((r) => {
+      const conSig = !r.abierto && r.a;
+      return [M.desde, r.cc, nombreCC(r.cc), r.legajo, r.nombre, r.regimen, r.rol, estadoFoto(r), r.codigo,
+        r.estado === 'sincargar' ? '' : (r.abierto ? `${r.hasta}+` : r.hasta),
+        conSig ? r.a : '', conSig ? (r.luegoAbierto ? `${r.luegoHasta}+` : r.luegoHasta) : '', hastaFoto(r)];
+    });
+    descargarCsv([enc, ...filas], `Foto_del_dia_${M.desde}${M.cc ? `_CC${M.cc}` : ''}.csv`);
+  }
+
   function exportar() {
     if (!M.datos) return;
+    if (M.horizonte === 0) { if (M.datos.foto) exportarFoto(); return; }
     const { movs: sel, hayMov } = seleccion();
     const movs = sel.slice().sort((a, b) => Number(a.cc) - Number(b.cc) || a.fecha.localeCompare(b.fecha) || a.lado.localeCompare(b.lado));
     const enc = ['Centro de costo', 'Proyecto', 'Fecha', 'Movimiento', 'Legajo', 'Apellido y Nombre', 'Régimen', 'Código anterior', 'Código nuevo', 'Tramo hasta', 'Días del tramo', 'Después', 'En obra desde'];
@@ -1299,13 +1472,7 @@
         m.cc, m.cc, p.abierto ? `${p.hasta}+` : p.hasta, difDias(p.desde, p.hasta) + 1, '', p.desde]));
     });
     filas.sort((a, b) => Number(a[0]) - Number(b[0]) || String(a[2]).localeCompare(String(b[2])));
-    const csv = [enc, ...filas].map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
-    const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `Proximos_movimientos_${M.desde}_a_${M.datos.limite}.csv`;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    descargarCsv([enc, ...filas], `Proximos_movimientos_${M.desde}_a_${M.datos.limite}.csv`);
   }
 
   // ------------------------------------------------------------------ pestañas
@@ -1313,8 +1480,14 @@
     return `
       <section class="card" aria-label="Filtros de próximos movimientos">
         <div class="toolbar">
-          <label class="range">Desde <input type="date" class="input input-sm" id="tjm-desde"></label>
-          <select class="chip-select" id="tjm-hor" aria-label="Horizonte">
+          <label class="range" for="tjm-desde">Fecha
+            <span class="chip-row" style="gap:2px; position:relative">
+              <input type="text" class="input input-sm" id="tjm-desde" placeholder="dd/mm/aa" inputmode="numeric" maxlength="10" autocomplete="off" style="width:92px" title="Escribí la fecha (dd/mm/aa) y Enter, o elegila en el calendario">
+              <button type="button" class="btn btn-sm btn-icon" id="tjm-cal" title="Elegir en el calendario" aria-label="Elegir en el calendario">${ic('calendar-days', 'i-sm')}</button>
+              <input type="date" id="tjm-cal-in" tabindex="-1" aria-hidden="true" style="position:absolute; left:0; bottom:0; width:1px; height:1px; opacity:0; pointer-events:none; border:0; padding:0">
+            </span></label>
+          <select class="chip-select" id="tjm-hor" aria-label="Qué mostrar desde la fecha">
+            <option value="0">Foto del día</option>
             ${[7, 14, 30, 45, 60, 90].map((n) => `<option value="${n}">Próximos ${n} días</option>`).join('')}</select>
           <select class="chip-select" id="tjm-reg" aria-label="Régimen">
             <option value="Rotativo">Solo rotativos</option><option value="Diario">Solo diarios</option><option value="">Todos los regímenes</option></select>
@@ -1330,18 +1503,49 @@
           <button type="button" class="btn btn-sm btn-icon" id="tjm-rec" title="Actualizar" aria-label="Actualizar">${ic('refresh', 'i-sm')}</button>
           <button type="button" class="btn btn-sm" id="tjm-exp" title="Exporta los movimientos filtrados (CSV compatible con Excel)">${ic('download', 'i-sm')}Exportar</button>
         </div>
-        <p class="help" style="padding: 0 16px 12px">Cambios de turno desde la fecha elegida: quién sube, quién baja, quién se traslada de un centro de costo a otro (y hasta cuándo) y quién permanece en obra.</p>
+        <p class="help" style="padding: 0 16px 12px">Próximos días: cambios de turno desde la fecha elegida (quién sube, quién baja, quién se traslada de un centro de costo a otro y hasta cuándo, y quién permanece en obra). Foto del día: dónde está y en qué estado está cada operador ese día exacto.</p>
       </section>
       <div class="kpis kpis-tight" id="tjm-kpis"></div>
       <div id="tjm-cuerpo" class="stack"></div>`;
   }
 
+  /* «9/12/26», «09/12/2026», «09-12-26» o «091226» → '2026-12-09' (null si no es una fecha válida). */
+  function leerFecha(txt) {
+    const s = String(txt || '').trim();
+    let m = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/) || s.match(/^(\d{2})(\d{2})(\d{2}|\d{4})$/);
+    if (!m) return null;
+    const d = Number(m[1]); const mes = Number(m[2]); const a = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+    const iso = `${a}-${String(mes).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    return mes >= 1 && mes <= 12 && d >= 1 && aIso(aFecha(iso)) === iso ? iso : null;
+  }
+  function fijarFecha(iso) {
+    M.desde = iso;
+    $('tjm-desde').value = fCorta(iso);
+    $('tjm-cal-in').value = iso;
+    cargar();
+  }
+
   function enlazar() {
-    $('tjm-desde').value = M.desde || '';
+    $('tjm-desde').value = M.desde ? fCorta(M.desde) : '';
+    $('tjm-cal-in').value = M.desde || '';
     $('tjm-hor').value = String(M.horizonte);
     $('tjm-reg').value = M.regimen;
     $('tjm-bus').value = M.buscar;
-    $('tjm-desde').addEventListener('change', (ev) => { if (ev.target.value) { M.desde = ev.target.value; cargar(); } });
+    const escrita = () => {
+      const campo = $('tjm-desde');
+      if (!campo.value.trim()) { campo.value = M.desde ? fCorta(M.desde) : ''; return; }
+      const iso = leerFecha(campo.value);
+      if (!iso) { toast('Fecha inválida: usá el formato dd/mm/aa (por ejemplo 09/12/26).', 'error'); campo.value = M.desde ? fCorta(M.desde) : ''; return; }
+      if (iso !== M.desde) fijarFecha(iso); else campo.value = fCorta(iso);
+    };
+    $('tjm-desde').addEventListener('change', escrita);
+    $('tjm-desde').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); escrita(); } });
+    $('tjm-cal').addEventListener('click', () => {
+      const c = $('tjm-cal-in');
+      c.value = M.desde || '';
+      try { c.showPicker(); } catch (err) { c.focus(); c.click(); }
+    });
+    $('tjm-cal-in').addEventListener('change', (ev) => { if (ev.target.value && ev.target.value !== M.desde) fijarFecha(ev.target.value); });
     $('tjm-hor').addEventListener('change', (ev) => { M.horizonte = Number(ev.target.value); cargar(); });
     $('tjm-reg').addEventListener('change', (ev) => { M.regimen = ev.target.value; render(); });
     $('tjm-cc').addEventListener('change', (ev) => { M.cc = ev.target.value; render(); });
@@ -1363,7 +1567,7 @@
     });
     document.addEventListener('click', (ev) => { if (ver.open && !ver.contains(ev.target)) ver.open = false; });
     $('tjm-bus').addEventListener('input', (ev) => { M.buscar = ev.target.value; render(); });
-    $('tjm-hoy').addEventListener('click', () => { M.desde = M.op?.hoy || M.desde; $('tjm-desde').value = M.desde; cargar(); });
+    $('tjm-hoy').addEventListener('click', () => fijarFecha(M.op?.hoy || M.desde));
     $('tjm-rec').addEventListener('click', () => cargar(true));
     $('tjm-exp').addEventListener('click', exportar);
   }
@@ -1380,7 +1584,7 @@
     $('tjm-root').style.display = vista === 'mov' ? '' : 'none';
     if (vista === 'mov') {
       if (!$('tjm-cuerpo')) { $('tjm-root').innerHTML = estructura(); enlazar(); }
-      cargar().then(() => { if ($('tjm-desde') && !$('tjm-desde').value) $('tjm-desde').value = M.desde; });
+      cargar().then(() => { if ($('tjm-desde') && !$('tjm-desde').value && M.desde) { $('tjm-desde').value = fCorta(M.desde); $('tjm-cal-in').value = M.desde; } });
     } else if (abrir && abrirGrilla) {
       abrirGrilla();
     }
@@ -1417,6 +1621,6 @@
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', instalar); else instalar();
   window.tjmAbrir = () => mostrar('mov');
-  // Cálculo puro, para las pruebas (tests/test_tarja_movimientos.py).
-  window.TarjaMovimientos = { procesar, permanecen };
+  // Cálculo puro, para las pruebas (Playwright: procesar, permanecen y la foto del día).
+  window.TarjaMovimientos = { procesar, permanecen, foto, totalesFoto, leerFecha };
 })();
