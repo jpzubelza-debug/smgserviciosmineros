@@ -192,8 +192,6 @@
     if (!visibles.length) { $('vista').innerHTML = '<div class="card empty">No tenés paneles de Mantenimiento habilitados. Pedilos en Administración.</div>'; return; }
     st.op = await api(`${API}/opciones`);
     st.visibles = visibles;
-    // El buscador de la topbar filtra la vista abierta
-    SMG.registrarBuscador('Buscar en esta vista…', (q) => { const i = $('vista').querySelector('[data-q]'); if (i) { i.value = q; i.dispatchEvent(new Event('input')); } });
     window.addEventListener('hashchange', () => { const v = vistaDeHash(); if (v && v !== st.tab) ir(v); });
     pintarKpis();
     // Enlace directo a una OT: /mantenimiento/ot/OT-00012 (lo usan el informe y los avisos)

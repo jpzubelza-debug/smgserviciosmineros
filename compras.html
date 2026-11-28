@@ -418,7 +418,6 @@
 </div>
 
 <!-- ================================================================ Menús -->
-<div class="menu" id="menu-buscar" role="listbox" aria-label="Resultados de búsqueda" hidden></div>
 <div class="menu" id="menu-pd-exportar" role="menu" hidden>
   <button type="button" class="menu-item" role="menuitem" data-exp="excel"><svg class="i"><use href="#i-download"/></svg>Panel completo (Excel)</button>
   <button type="button" class="menu-item" role="menuitem" data-exp="plazo"><svg class="i"><use href="#i-download"/></svg>Solicitudes fuera de plazo (CSV)</button>
@@ -2154,39 +2153,6 @@ async function pvEliminar(p) {
 }
 
 // =====================================================================================================
-// Buscador global (N.º SC, N.º OC, proveedor)
-// =====================================================================================================
-let buscarRes = [];
-async function buscarGlobal(texto) {
-  const menu = $("#menu-buscar"), input = $("#buscar-global");
-  const t = fold(texto).trim();
-  if (!t) { cerrarMenu(); return; }
-  await Promise.all([
-    VISTAS.solicitudes() ? cargarSolicitudes().catch(() => []) : null,
-    VISTAS.ordenes() ? cargarOrdenes().catch(() => []) : null,
-    VISTAS.proveedores() ? cargarProveedores().catch(() => []) : null,
-  ]);
-  if (fold(input.value).trim() !== t) return;   // llegó otra búsqueda
-  const terminos = t.split(/\s+/);
-  const coincide = (s) => { const x = fold(s); return terminos.every((y) => x.includes(y)); };
-  const sc = (S.solicitudes || []).filter((s) => coincide(`${s.numero_solicitud} ${s.solicitante} ${s.destino_compra}`)).slice(0, 5)
-    .map((s) => ({ grupo: "Solicitudes", l: s.numero_solicitud, sub: [fmtDia(s.fecha_solicitud), s.solicitante].filter(Boolean).join(" · "), href: `#solicitudes/${s.numero_solicitud}`, i: "inbox" }));
-  const oc = (S.ordenes || []).filter((o) => coincide(`${o.numero_oc} ${o.proveedor}`)).slice(0, 5)
-    .map((o) => ({ grupo: "Órdenes de compra", l: o.numero_oc, sub: [o.proveedor, fmtMoneda(o.total_neto)].filter(Boolean).join(" · "), href: `#ordenes/${o.numero_oc}`, i: "receipt" }));
-  const pv = (S.proveedores || []).filter((p) => coincide(`${p.nombre} ${p.cuit} ${cuitDigitos(p.cuit)}`)).slice(0, 5)
-    .map((p) => ({ grupo: "Proveedores", l: p.nombre, sub: [p.cuit, p.localidad].filter(Boolean).join(" · "), href: `#proveedores/${p.id}`, i: "building" }));
-  buscarRes = [...sc, ...oc, ...pv];
-  let grupo = "";
-  menu.innerHTML = buscarRes.length ? buscarRes.map((r, i) => {
-    const head = r.grupo !== grupo ? `${grupo ? '<div class="menu-sep"></div>' : ""}<div class="menu-head">${r.grupo}</div>` : "";
-    grupo = r.grupo;
-    return `${head}<a class="menu-item combo-opt" role="option" href="${escapeHtml(r.href)}" data-res="${i}">${icon(r.i)}<span class="trunc" style="flex:1"><span class="${r.grupo === "Proveedores" ? "" : "mono"}">${escapeHtml(r.l)}</span><small>${escapeHtml(r.sub)}</small></span></a>`;
-  }).join("") : '<div class="menu-head">Sin resultados</div>';
-  menu.style.width = `${Math.max(input.offsetWidth, 320)}px`;
-  abrirMenu(menu, input, { foco: false, alternar: false });
-}
-
-// =====================================================================================================
 // Eventos
 // =====================================================================================================
 const VISTA_FN = {
@@ -2194,20 +2160,6 @@ const VISTA_FN = {
   "nueva-oc": vistaNuevaOc, ordenes: vistaOrdenes, proveedores: vistaProveedores,
 };
 function enlazar() {
-  // ---- buscador global
-  SMG.registrarBuscador("Buscar N.º SC, N.º OC o proveedor…", (v) => { clearTimeout(enlazar.tb); enlazar.tb = setTimeout(() => buscarGlobal(v), 120); });
-  const bg = $("#buscar-global");
-  bg.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown" && !$("#menu-buscar").hidden) { e.preventDefault(); $("#menu-buscar a")?.focus(); }
-    if (e.key === "Enter" && buscarRes.length && !$("#menu-buscar").hidden) { e.preventDefault(); cerrarMenu(); bg.value = ""; ir(buscarRes[0].href); }
-  });
-  $("#menu-buscar").addEventListener("keydown", (e) => {
-    const items = $$("#menu-buscar a"), i = items.indexOf(document.activeElement);
-    if (e.key === "ArrowDown") { e.preventDefault(); items[Math.min(items.length - 1, i + 1)]?.focus(); }
-    if (e.key === "ArrowUp") { e.preventDefault(); if (i <= 0) bg.focus(); else items[i - 1].focus(); }
-  });
-  $("#menu-buscar").addEventListener("click", (e) => { if (e.target.closest("a")) { cerrarMenu(); bg.value = ""; } });
-
   // ---- panel
   $("#pd-filtros").addEventListener("submit", (e) => { e.preventDefault(); PD.data = null; pdCargar(); });
   $("#pd-limpiar").addEventListener("click", () => { $("#pd-desde").value = ""; $("#pd-hasta").value = ""; PD.ccCombo && PD.ccCombo.limpiar(); pdCargar(); });

@@ -3628,26 +3628,6 @@
   }
 </script>
 <script>
-  // Buscador global de la topbar: N.º de parte, equipo, operador u obra → Historial de partes filtrado.
-  SMG.registrarBuscador('Buscar N.º parte, equipo, operador u obra', (() => {
-    let espera;
-    return (valor) => {
-      clearTimeout(espera);
-      espera = setTimeout(() => {
-        if (!opTienePanel('carga_partes_diarios')) return;
-        const texto = String(valor || '').trim();
-        const campo = document.getElementById('filtro-busqueda-texto');
-        if (campo.value === texto && opNav.vista === 'partes' && opNav.sub === 'historial') return;
-        campo.value = texto;
-        state.busqueda = texto;
-        state.paginaActual = 1;
-        if (opNav.vista === 'partes' && opNav.sub === 'historial') cargarHistorial();
-        else { opPartes.historialCargado = true; location.hash = '#partes/historial'; cargarHistorial(); }
-      }, 300);
-    };
-  })());
-</script>
-<script>
   // Pestañas de la Tarja (Grilla / Próximos movimientos): la URL refleja la pestaña (#tarja · #tarja/movimientos).
   document.getElementById('tjm-tabs').addEventListener('click', (e) => {
     const b = e.target.closest('[data-v]');

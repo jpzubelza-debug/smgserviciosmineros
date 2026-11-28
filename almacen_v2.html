@@ -2159,25 +2159,6 @@ document.addEventListener("click", (e) => {
 });
 
 // =====================================================================================================
-// Buscador global: código / descripción de producto o N.º de documento
-// =====================================================================================================
-const REGEX_DOC = /^(RI|RE|RD|RT|AJ|INV)[-\s]?\d+/i;
-const BUSCADOR = { inventario: "#iv-q", productos: "#pr-q", movimientos: "#mv-q", documentos: "#dc-q" };
-SMG.registrarBuscador("Producto o N.º de documento…", (texto) => {
-  const sel = BUSCADOR[vistaActual];
-  if (!sel || (vistaActual !== "documentos" && REGEX_DOC.test(texto.trim()))) return;
-  $(sel).value = texto;
-  $(sel).dispatchEvent(new Event("input"));
-});
-document.addEventListener("keydown", (e) => {
-  if (e.key !== "Enter" || e.target.id !== "buscar-global") return;
-  const t = e.target.value.trim();
-  if (!t) return;
-  if (REGEX_DOC.test(t) && puede("documentos")) { const n = t.toUpperCase().replace(/\s+/, "-"); ir(`#documentos?q=${encodeURIComponent(n)}`); }
-  else if (!BUSCADOR[vistaActual]) ir(`#${puede("inventario") ? "inventario" : "productos"}?q=${encodeURIComponent(t)}`);
-});
-
-// =====================================================================================================
 // Inicio
 // =====================================================================================================
 const VISTA_FN = { panel: vistaPanel, ingresos: vistaIngresos, pendientes: vistaPendientes, documentos: vistaDocumentos, movimientos: vistaMovimientos, inventario: vistaInventario, productos: vistaProductos, catalogos: vistaCatalogos };

@@ -650,24 +650,6 @@ function barraEstado() {
 }
 // Pedidos emitidos pendientes de facturar (sin filtro de cliente): contador en «Pedidos de facturación»
 const contarPendientes = t => SMG.contador('facturacion', 'pedidos', t.pedidos_pendientes.length);
-// Buscador de la topbar: elegir un cliente abre su cuenta corriente
-function enlazarBuscador() {
-  SMG.registrarBuscador('Buscar cliente, comprobante o pedido…', valor => {
-    const t = SMG.fold(valor.trim());
-    if (!t) return;
-    const cli = S.cat.clientes.find(c => SMG.fold(`${c.codigo} · ${c.razon_social}`) === t || SMG.fold(c.codigo) === t)
-      || (S.cat.clientes.filter(c => SMG.fold(c.razon_social) === t).length === 1 ? S.cat.clientes.find(c => SMG.fold(c.razon_social) === t) : null);
-    if (!cli) return;
-    $('buscar-global').value = '';
-    $('buscar-global').blur();
-    $('cc-cli').value = cli.codigo;
-    if (S.vista === 'ctacte') renderCtaCte(); else ir('ctacte');
-  });
-  const input = $('buscar-global');
-  if (!input) return;
-  if (!$('fac-buscar-lista')) document.body.insertAdjacentHTML('beforeend', `<datalist id="fac-buscar-lista">${S.cat.clientes.map(c => `<option value="${esc(c.codigo)} · ${esc(c.razon_social)}">`).join('')}</datalist>`);
-  input.setAttribute('list', 'fac-buscar-lista');
-}
 
 /* ============================== TABLERO ============================== */
 async function renderTablero() {
@@ -1717,7 +1699,6 @@ async function recargarSesion() { S.sesion = await api('GET', '/sesion'); barraE
     $('cc-cli').innerHTML = o;
     $('d-vto').addEventListener('input', () => $('d-vto').dataset.manual = '1');
     barraEstado();          // con el catálogo ya cargado (total de clientes del chip)
-    enlazarBuscador();
     // Enlaces directos: #<vista>, #documento-<id>, #recibo-<id>, #pedido-<id> (abre el detalle),
     // #nuevo-pedido, #nuevo-comprobante, #nueva-cobranza (abre el formulario de alta).
     const h = location.hash.slice(1), [clase, id] = h.split('-');

@@ -521,7 +521,6 @@ function buscar(valor, origen) {
   S.q = valor;
   S.page = 1;
   if (origen !== "tabla") $("#buscar-tabla").value = valor;
-  if (origen !== "global" && $("#buscar-global")) $("#buscar-global").value = valor;
   renderTabla();
 }
 
@@ -529,7 +528,6 @@ function limpiarTabla() {
   S.q = "";
   Object.keys(S.chips).forEach((k) => { S.chips[k] = ""; });
   $("#buscar-tabla").value = "";
-  if ($("#buscar-global")) $("#buscar-global").value = "";
   poblarChips();
   S.page = 1;
   renderTabla();
@@ -590,7 +588,6 @@ function cerrarDrawer() {
 // Eventos
 // =====================================================================================================
 function enlazar() {
-  SMG.registrarBuscador("Buscar OS, empleado o destino", (v) => buscar(v, "global"));
   $("#form-filtros").addEventListener("submit", (e) => { e.preventDefault(); cargarDatos(); });
   $("#btn-limpiar-periodo").addEventListener("click", limpiarPeriodo);
 

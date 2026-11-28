@@ -555,13 +555,8 @@
     return true;
   }
 
-  // ---------------------------------------------------------------- buscador de la topbar
-  let buscador = null;   // { placeholder, onInput } que registra la página; sin él, salta entre módulos
-  function registrarBuscador(placeholder, onInput) {
-    buscador = { placeholder, onInput };
-    const input = document.getElementById("buscar-global");
-    if (input) { input.placeholder = placeholder; input.removeAttribute("list"); }
-  }
+  // Compatibilidad: el buscador global de la topbar se eliminó; las páginas que lo registran no hacen nada.
+  function registrarBuscador() {}
 
   // ---------------------------------------------------------------- usuario y permisos
   const usuario = fetch("/me", { credentials: "same-origin" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
@@ -734,12 +729,6 @@
       topbar.innerHTML = `
         <button type="button" class="btn btn-ghost btn-icon" id="sb-open" aria-label="Abrir menú">${icon("menu")}</button>
         <nav class="crumbs" id="crumbs" aria-label="Ubicación"></nav>
-        <div class="search-global" role="search">${icon("search")}
-          <input id="buscar-global" class="input" type="search" autocomplete="off" aria-label="Buscar"
-            placeholder="${escapeHtml(buscador ? buscador.placeholder : "Ir a un módulo…")}" ${buscador ? "" : 'list="smg-modulos"'}>
-          <span class="kbd" aria-hidden="true">Ctrl K</span>
-          <datalist id="smg-modulos">${NAV.flatMap((g) => g.items).map((it) => `<option value="${it.l}">`).join("")}</datalist>
-        </div>
         <button type="button" class="avatar" id="btn-usuario" aria-haspopup="menu" aria-label="Usuario">··</button>`;
       pintarMigas();
       if (chipPendiente !== undefined) chipEstado(chipPendiente);
@@ -749,12 +738,6 @@
           <a class="menu-item" role="menuitem" href="/logout">${icon("logout")}Cerrar sesión</a></div>`);
       $("#btn-usuario").addEventListener("click", (e) => abrirMenu($("#menu-usuario"), e.currentTarget));
       $("#sb-open").addEventListener("click", () => document.body.classList.toggle("sb-mobile-open"));
-      const input = $("#buscar-global");
-      input.addEventListener("input", () => {
-        if (buscador) { buscador.onInput(input.value); return; }
-        const destino = NAV.flatMap((g) => g.items).find((it) => fold(it.l) === fold(input.value.trim()));
-        if (destino && !$(`#sidebar [data-panel="${destino.k}"]`)?.hidden) location.href = destino.href;
-      });
     }
 
     window.addEventListener("hashchange", () => navegacion([]));
@@ -776,7 +759,7 @@
     configurarChart();
   }
 
-  // cierre de menús, Escape y Ctrl+K: se registran al cargar (en captura) para correr antes que los de la página
+  // cierre de menús y Escape: se registran al cargar (en captura) para correr antes que los de la página
   function enlazarGlobales() {
     document.addEventListener("click", (e) => {
       if (document.body.classList.contains("sb-mobile-open") && !e.target.closest("#sidebar, #sb-open")) document.body.classList.remove("sb-mobile-open");
@@ -787,11 +770,6 @@
     document.addEventListener("click", (e) => { if (e.target.closest("[data-cerrar-menu]")) cerrarMenu(true); });
     window.addEventListener("resize", () => cerrarMenu());
     document.addEventListener("keydown", (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-        const input = document.getElementById("buscar-global");
-        if (input) { e.preventDefault(); input.focus(); input.select(); }
-        return;
-      }
       if (e.key !== "Escape" || hayDialogoAbierto()) return;
       if (menuAbierto) { cerrarMenu(true); e.stopImmediatePropagation(); return; }
       if (document.body.classList.contains("sb-mobile-open")) { document.body.classList.remove("sb-mobile-open"); e.stopImmediatePropagation(); }

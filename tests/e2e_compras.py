@@ -362,14 +362,6 @@ with sync_playwright() as pw:
     ok("proveedores: baja con confirmación", "eliminado" in toast(p))
     captura(p, "09_proveedores")
 
-    # ---------------------------------------------------------------- buscador global
-    p.fill("#buscar-global", numero)
-    p.wait_for_selector("#menu-buscar:not([hidden]) a")
-    p.keyboard.press("Enter")
-    p.wait_for_selector("#d-solicitud:not([hidden])")
-    ok("buscador: N.º SC abre la solicitud", p.text_content("#ds-titulo") == numero)
-    p.keyboard.press("Escape")
-
     # ---------------------------------------------------------------- navegador: atrás
     ir(p, "#proveedores")
     ir(p, "#ordenes")

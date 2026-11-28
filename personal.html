@@ -690,7 +690,6 @@ function limpiarFiltros() {
   S.q = ""; S.hab = ""; S.estado = "ACTIVO"; S.soloIssues = false; S.page = 1;
   Object.keys(S.colFiltros).forEach((k) => { S.colFiltros[k] = ""; });
   $("#buscar-tabla").value = "";
-  if ($("#buscar-global")) $("#buscar-global").value = "";
   $$("#pop-filtros-grid .col-filter").forEach((i) => { i.value = ""; });
   setSitio("");
 }
@@ -1014,14 +1013,8 @@ function cerrarInformeRoles() { $("#modal-informe-roles").hidden = true; }
 // Eventos
 // =====================================================================================================
 function enlazar() {
-  // búsqueda (topbar y tabla comparten estado)
-  const buscar = (valor, origen) => {
-    S.q = valor; S.page = 1;
-    const otro = origen === "global" ? $("#buscar-tabla") : $("#buscar-global");
-    if (otro) otro.value = valor;
-    renderTabla();
-  };
-  SMG.registrarBuscador("Buscar por nombre, legajo o CUIL", (v) => buscar(v, "global"));
+  // búsqueda en la tabla
+  const buscar = (valor) => { S.q = valor; S.page = 1; renderTabla(); };
   $("#buscar-tabla").addEventListener("input", (e) => buscar(e.target.value, "tabla"));
 
   // filtros

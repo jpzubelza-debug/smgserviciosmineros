@@ -404,11 +404,6 @@ with sync_playwright() as pw:
         p.keyboard.press("Escape")
     else:
         ok("Chip de inconsistencias", False, "no visible")
-    p.fill("#buscar-global", numero_re)
-    p.press("#buscar-global", "Enter")
-    p.wait_for_timeout(600)
-    ok("Buscador global abre documentos", p.evaluate("location.hash").startswith("#documentos") and numero_re in p.inner_text("#dc-tabla tbody"),
-       f"{p.evaluate('location.hash')} · {p.inner_text('#dc-rango')}")
 
     # ---------------------------------------------------------------- panel
     p.goto(f"{URL}/almacen#panel")
