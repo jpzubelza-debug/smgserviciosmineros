@@ -149,6 +149,26 @@ select option { background: var(--surface); color: var(--text); }
   box-sizing: border-box; height: 18px; line-height: 16px; padding-top: 0; padding-bottom: 0;
   padding-right: 22px; background-position: right 6px center; font-size: 11px; vertical-align: middle; flex: 0 0 auto;
 }
+/* Tarja → Próximos movimientos: tabla de relevos (quién ingresa en lugar de quién sale, por rol). */
+#tjm-cuerpo .tbl td { vertical-align: top; }
+/* Separador más marcado entre fechas (cambio de turno) */
+#tjm-cuerpo .tbl tbody tr.tjm-f:not(:first-child) > td { border-top: 3px solid #0f172a; }
+#tjm-cuerpo .tbl tbody tr.tjm-f:not(:first-child) > td[rowspan] { padding-top: 10px; }
+#tjm-cuerpo .tbl td.tjm-sinpar { background: var(--warning-soft); }
+#tjm-cuerpo .tbl td.tjm-sep { background: var(--warning-soft); color: var(--warning-text); font-size: 11px; font-weight: 600; padding-top: 4px; padding-bottom: 4px; }
+#tjm-cuerpo .tjm-vacio { font-style: italic; font-size: 12px; display: inline-block; padding: 4px 0; }
+#tjm-cuerpo .tjm-resumen { margin-top: 4px; }
+/* Cada empleado en 2 renglones como máximo: el selector de rol compacto entra en la línea del nombre. */
+#tjm-cuerpo .line-item select.tjm-rol {
+  height: 18px; min-height: 0; font-size: 11px; line-height: 16px; padding: 0 16px 0 6px; margin: 0 0 0 2px;
+  vertical-align: baseline; width: auto; max-width: 112px; background-position: right 5px center; background-size: 10px;
+}
+#tjm-cuerpo .line-item select.tjm-rol { field-sizing: content; } /* ancho de la opción elegida, no de la más larga */
+#tjm-cuerpo .line-item > span:has(select.tjm-rol) { white-space: nowrap; }
+#tjm-cuerpo .line-item .line-tag { min-width: 0; } /* una tarjeta por celda: no hace falta alinear nombres */
+#tjm-cuerpo .chip-select.tjm-rol.is-vacio { font-style: italic; color: var(--text-faint); }
+#tjm-cuerpo .chip-select.tjm-rol option { font-style: normal; color: var(--text); }
+#tjm-cuerpo .chip-select.tjm-rol option.tjm-rol-vacio { font-style: italic; color: var(--text-faint); }
 .check { display: flex; align-items: center; gap: var(--s2); font-size: 13px; color: var(--text); cursor: pointer; }
 .check input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
 

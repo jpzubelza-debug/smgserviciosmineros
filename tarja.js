@@ -1305,17 +1305,74 @@
     return (x.funciones || []).length === 1 ? { id: x.funciones[0].id, nombre: x.funciones[0].nombre } : null;
   }
   const rol = (x, f) => rolEn(x, f)?.nombre || ((x.funciones || []).length ? 'Sin elegir' : 'Sin rol');
+
+  /* Tabla de relevos de una fecha de un proyecto: empareja a quien ingresa con quien sale del mismo rol.
+   * Agrupa por rol (alfabético); dentro de cada rol ordena cada lado por apellido (y legajo) y empareja 1º con 1º,
+   * 2º con 2º... Lo que sobra de un lado queda con el otro en null. Los que no tienen rol (rolDe → null) no se
+   * emparejan: van al final, primero los que ingresan. Solo presentación. Función pura.
+   * Devuelve [{ rol, ingresa, sale, sinRol }]. */
+  function relevos(ingresos, salidas, rolDe = (m) => rolEn(m, m.fecha)) {
+    const orden = (a, b) => a.nombre.localeCompare(b.nombre, 'es') || String(a.legajo).localeCompare(String(b.legajo), 'es', { numeric: true });
+    const grupos = new Map();
+    const sinRol = [];
+    const poner = (m, lado) => {
+      const r = rolDe(m);
+      if (!r || !r.nombre) { sinRol.push({ rol: null, ingresa: lado === 'ingresa' ? m : null, sale: lado === 'sale' ? m : null, sinRol: true }); return; }
+      if (!grupos.has(r.nombre)) grupos.set(r.nombre, { ingresa: [], sale: [] });
+      grupos.get(r.nombre)[lado].push(m);
+    };
+    ingresos.forEach((m) => poner(m, 'ingresa'));
+    salidas.forEach((m) => poner(m, 'sale'));
+    const filas = [];
+    [...grupos.keys()].sort((a, b) => a.localeCompare(b, 'es')).forEach((nombre) => {
+      const g = grupos.get(nombre);
+      g.ingresa.sort(orden); g.sale.sort(orden);
+      for (let i = 0; i < Math.max(g.ingresa.length, g.sale.length); i += 1) {
+        filas.push({ rol: nombre, ingresa: g.ingresa[i] || null, sale: g.sale[i] || null, sinRol: false });
+      }
+    });
+    sinRol.sort((a, b) => (a.ingresa ? 0 : 1) - (b.ingresa ? 0 : 1) || orden(a.ingresa || a.sale, b.ingresa || b.sale));
+    return filas.concat(sinRol);
+  }
+
   const puedeCargar = () => (typeof opPuede === 'function' ? opPuede('tarja_general', 'cargar') : true);
-  // Texto del rol, o un selector si el operador tiene varios roles (y el usuario puede cargar la tarja).
-  function conRol(x, f) {
+  /* Selector del rol del turno (o el texto si tiene un solo rol / el usuario no puede cargar). desde = primer día del
+   * turno en el proyecto: se usa para reflejar el cambio al instante antes de que responda el servidor. */
+  function selRol(x, f, desde = f) {
     const fs = x.funciones || [];
-    if (fs.length < 2 || !puedeCargar()) return ` <span class="muted">· ${e(rol(x, f))}</span>`;
+    if (fs.length < 2 || !puedeCargar()) return `<span class="muted">${e(rol(x, f))}</span>`;
     const act = rolEn(x, f);
     const ops = act && !fs.some((k) => k.id === act.id) ? [...fs, act] : fs;
-    return ` · <select class="chip-select tjm-rol${act ? '' : ' on'}" data-legajo="${e(x.legajo)}" data-fecha="${f}" aria-label="Rol de ${e(x.nombre)} en este turno" title="Rol en este turno (queda para los siguientes hasta que se cambie)">
-      ${act ? '' : '<option value="" selected>Elegir rol…</option>'}${ops.map((k) => `<option value="${k.id}" ${act && act.id === k.id ? 'selected' : ''}>${e(k.nombre)}</option>`).join('')}</select>`;
+    // "Sin asignar" (vacío) siempre primero y separado de los roles: elegirlo quita el rol del turno (funcion_id null).
+    return `<select class="chip-select tjm-rol${act ? '' : ' is-vacio'}" data-legajo="${e(x.legajo)}" data-fecha="${f}" data-desde="${e(desde)}" aria-label="Rol de ${e(x.nombre)} en este turno" title="Rol en este turno (queda para los siguientes hasta que se cambie)">
+      <option value="" class="tjm-rol-vacio"${act ? '' : ' selected'}>Sin asignar</option><option disabled>──────────</option>${ops.map((k) => `<option value="${k.id}" ${act && act.id === k.id ? 'selected' : ''}>${e(k.nombre)}</option>`).join('')}</select>`;
+  }
+  // Texto del rol, o un selector si el operador tiene varios roles (y el usuario puede cargar la tarja).
+  function conRol(x, f, desde) {
+    const fs = x.funciones || [];
+    if (fs.length < 2 || !puedeCargar()) return ` <span class="muted">· ${e(rol(x, f))}</span>`;
+    return ` · ${selRol(x, f, desde)}`;
+  }
+  /* Refleja en los datos cargados el rol elegido (mismo criterio que el servidor: rige desde el inicio del turno), para
+   * re-emparejar la tabla al instante. Los movimientos y la lista de operadores comparten el arreglo de roles. */
+  function rolLocal(legajo, desde, funcionId) {
+    const o = (M.datos?.ops || []).find((x) => String(x.legajo) === String(legajo));
+    if (!o) return;
+    const f = (o.funciones || []).find((k) => k.id === funcionId);
+    const h = o.roles;
+    for (let i = h.length - 1; i >= 0; i -= 1) if (h[i].desde === desde) h.splice(i, 1);
+    if (f) h.push({ desde, funcion_id: f.id, nombre: f.nombre });
+    h.sort((a, b) => a.desde.localeCompare(b.desde));
   }
   async function guardarRol(sel) {
+    if (sel.dataset.desde) {
+      rolLocal(sel.dataset.legajo, sel.dataset.desde, sel.value ? Number(sel.value) : null);
+      render();
+      // Quitar la elección del turno hace que herede la del turno anterior (así guarda el servidor): avisar.
+      const o = (M.datos?.ops || []).find((x) => String(x.legajo) === String(sel.dataset.legajo));
+      const heredado = !sel.value && o ? rolEn(o, sel.dataset.fecha) : null;
+      if (heredado) toast(`Este turno no tiene rol propio: sigue con «${heredado.nombre}», heredado del turno anterior.`, 'warning');
+    }
     sel.disabled = true;
     try {
       const res = await fetch(`${API}/rol`, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
@@ -1327,9 +1384,13 @@
     } catch (err) {
       toast(err.message, 'error');
       sel.disabled = false;
+      if (sel.dataset.desde) cargar(true); // deshace el cambio local
     }
   }
-  function chip(m) {
+  // Primer día del turno en el proyecto (desde cuándo rige el rol elegido en ese turno).
+  const inicioTurno = (m) => (m.lado === 'sale' ? (m.venia || m.fecha) : m.fecha);
+  /* conSelector=false: el selector de rol se muestra aparte (fila "sin rol asignado", en la columna Rol). */
+  function chip(m, conSelector = true) {
     const t = TIPOS[m.tipo];
     let det;
     if (m.lado === 'entra') {
@@ -1346,7 +1407,7 @@
     }
     return `<div class="line-item ${VARIANTE[t.cls]}" title="${e(t.txt)}: ${e(etiqueta(m.de))} → ${e(etiqueta(m.a))}">
       <span class="line-tag">${e(t.txt)}</span>
-      <span><b>${e(m.legajo)}</b> ${e(m.nombre)}${conRol(m, m.fecha)}${m.regimen !== 'Rotativo' ? ' <span class="muted">(diario)</span>' : ''}</span>
+      <span><b>${e(m.legajo)}</b> ${e(m.nombre)}${conSelector ? conRol(m, m.fecha, inicioTurno(m)) : ''}${m.regimen !== 'Rotativo' ? ' <span class="muted">(diario)</span>' : ''}</span>
       <span class="muted">${det}</span></div>`;
   }
 
@@ -1354,7 +1415,7 @@
     const dias = difDias(p.desde, p.hasta) + 1;
     const fin = p.abierto ? 'sin fecha de bajada cargada' : `baja el ${corta(p.hasta)}`;
     return `<span class="chip chip-muted" title="${e(p.legajo)} ${e(p.nombre)} · ${e(rol(p, p.fecha))} · en obra desde ${corta(p.desde)} · ${e(fin)}">
-      <b>${e(p.legajo)}</b> ${e(p.nombre)}${conRol(p, p.fecha)}${p.regimen !== 'Rotativo' ? ' (diario)' : ''}
+      <b>${e(p.legajo)}</b> ${e(p.nombre)}${conRol(p, p.fecha, p.desde)}${p.regimen !== 'Rotativo' ? ' (diario)' : ''}
       <span class="muted">${p.abierto ? `${dias}+ d` : `hasta ${corta(p.hasta)}`}</span></span>`;
   }
 
@@ -1479,10 +1540,23 @@
     const verS = M.ver.has('bajadas') || M.ver.has('traslados');
     const verP = M.ver.has('permanecen');
     const nada = '<span class="muted">—</span>';
-    // Total de cada grupo arriba de su lista (mismo estilo que "N siguen en obra"); 0 si el grupo está vacío.
-    const total = (n, uno, varios) => `<div class="help" style="margin-bottom:4px">${n} ${n === 1 ? uno : varios}</div>`;
     const personasDe = (l) => new Set(l.map((m) => m.legajo)).size;
-    const ancho = ` style="width:${Math.floor(88 / ([verE, verS, verP].filter(Boolean).length || 1))}%"`;
+    const verR = verE || verS;           // columnas de relevos: Rol | Ingresa | Sale
+    const pares = verE && verS;          // solo se marca "sin par" si se ven los dos lados
+    const nRel = 1 + Number(verE) + Number(verS);
+    const ancho = ` style="width:${Math.floor(76 / ([verE, verS, verP].filter(Boolean).length || 1))}%"`;
+    const vacio = (txt) => `<span class="muted tjm-vacio">${txt}</span>`;
+    /* Celdas de una fila de relevo (Rol | Ingresa | Sale). */
+    function celdasRelevo(r) {
+      const solo = r.ingresa || r.sale;
+      // Sin roles en Personal no hay selector: el rol se carga allá.
+      const falta = r.sinRol ? vacio((solo.funciones || []).length ? 'elegí el rol para emparejarlo' : 'sin roles en Personal') : null;
+      const cls = r.sinRol || (pares && !(r.ingresa && r.sale)) ? ' class="tjm-sinpar"' : '';
+      const rolTd = r.sinRol ? selRol(solo, solo.fecha, inicioTurno(solo)) : `<span class="muted">${e(r.rol)}</span>`;
+      const ing = r.ingresa ? chip(r.ingresa, !r.sinRol) : (falta || vacio('sin reemplazo'));
+      const sal = r.sale ? chip(r.sale, !r.sinRol) : (falta || vacio('sin par'));
+      return `<td${cls}>${rolTd}</td>${verE ? `<td${cls}>${ing}</td>` : ''}${verS ? `<td${cls}>${sal}</td>` : ''}`;
+    }
 
     const html = ccs.map((cc) => {
       const lista = movs.filter((m) => m.cc === cc);
@@ -1504,12 +1578,26 @@
         const dot = enDot + pe.length;
         if (!hayMov && !pe.length) return '';
         nFilas += 1;
-        return `<tr>
-          <td><b>${larga(f)}</b><div class="muted">${cuando}</div>
-            <div class="muted" title="Dotación: quedan en el proyecto al cierre del día (ingresan + permanecen, sin los que salen).${saDot ? ' Cruce: todos los que estuvieron ese día (dotación + los que salen).' : ''}">Dotación: <b>${dot}</b>${saDot ? ` · cruce: <b>${dot + saDot}</b>` : ''}</div></td>
-          ${verE ? `<td>${total(personasDe(en), 'sube', 'suben')}${en.map(chip).join('') || nada}</td>` : ''}
-          ${verS ? `<td>${total(personasDe(sa), 'baja', 'bajan')}${sa.map(chip).join('') || nada}</td>` : ''}
-          ${verP ? `<td>${pe.length ? `<div class="help" style="margin-bottom:4px">${pe.length} ${pe.length === 1 ? 'sigue' : 'siguen'} en obra</div><div class="chip-row">${pe.map(chipPermanece).join('')}</div>` : nada}</td>` : ''}</tr>`;
+        // Relevos: una fila por par (o por persona sin par / sin rol); Fecha y Permanecen abarcan todas.
+        const rel = verR ? relevos(verE ? en : [], verS ? sa : []) : [];
+        const nSinRol = rel.filter((r) => r.sinRol).length;
+        const nSinPar = pares ? rel.filter((r) => !r.sinRol && !(r.ingresa && r.sale)).length : 0;
+        const internas = rel.filter((r) => !r.sinRol).map(celdasRelevo);
+        if (nSinRol) {
+          internas.push(`<td colspan="${nRel}" class="tjm-sep">Sin rol asignado · ${nSinRol}</td>`);
+          rel.filter((r) => r.sinRol).forEach((r) => internas.push(celdasRelevo(r)));
+        }
+        if (verR && !internas.length) internas.push(`<td colspan="${nRel}">${nada}</td>`);
+        const alto = Math.max(internas.length, 1);
+        const span = alto > 1 ? ` rowspan="${alto}"` : '';
+        const aviso = [nSinPar ? `${nSinPar} sin par` : '', nSinRol ? `${nSinRol} sin rol` : ''].filter(Boolean).join(' · ');
+        const fechaTd = `<td${span}><b>${larga(f)}</b><div class="muted">${cuando}</div>
+            <div class="muted" title="Dotación: quedan en el proyecto al cierre del día (ingresan + permanecen, sin los que salen).${saDot ? ' Cruce: todos los que estuvieron ese día (dotación + los que salen).' : ''}">Dotación: <b>${dot}</b>${saDot ? ` · cruce: <b>${dot + saDot}</b>` : ''}</div>
+            ${verR ? `<div class="chip-row tjm-resumen">${verE ? `<span class="chip chip-ok">${personasDe(en)} ${personasDe(en) === 1 ? 'ingresa' : 'ingresan'}</span>` : ''}${verS ? `<span class="chip chip-bad">${personasDe(sa)} ${personasDe(sa) === 1 ? 'sale' : 'salen'}</span>` : ''}</div>` : ''}
+            ${aviso ? `<div class="help is-warning-text" title="Sin par: ingresa o sale alguien sin contraparte del mismo rol. Sin rol: falta elegir el rol del turno.">${aviso}</div>` : ''}</td>`;
+        const permTd = verP ? `<td${span}>${pe.length ? `<div class="help" style="margin-bottom:4px">${pe.length} ${pe.length === 1 ? 'sigue' : 'siguen'} en obra</div><div class="chip-row">${pe.map(chipPermanece).join('')}</div>` : nada}</td>` : '';
+        const primera = internas[0] || '';
+        return `<tr class="tjm-f">${fechaTd}${primera}${permTd}</tr>${internas.slice(1).map((c) => `<tr>${c}</tr>`).join('')}`;
       }).join('');
       if (!nFilas) return '';
       return `<details class="card card-fold" open>
@@ -1517,7 +1605,7 @@
           <b>${e(cc)} - ${e(nombreCC(cc))}</b>
           ${verE ? `<span class="chip chip-ok">${nE} ingresan</span>` : ''}${verS ? `<span class="chip chip-bad">${nS} salen</span>` : ''}
           <span class="muted">${fechas.length} ${fechas.length === 1 ? 'fecha' : 'fechas'} de cambio</span></span>${ic('chevron-down', 'i-sm fold-ico')}</summary>
-        <div class="table-scroll"><table class="tbl tbl-static tbl-auto"><thead><tr><th style="width:130px">Fecha</th>${verE ? `<th${ancho}>Ingresan</th>` : ''}${verS ? `<th${ancho}>Salen</th>` : ''}${verP ? `<th${ancho}>Permanecen</th>` : ''}</tr></thead>
+        <div class="table-scroll"><table class="tbl tbl-static tbl-auto"><thead><tr><th style="width:130px">Fecha</th>${verR ? '<th style="width:12%">Rol</th>' : ''}${verE ? `<th${ancho}>Ingresa</th>` : ''}${verS ? `<th${ancho}>Sale${pares ? ' (reemplazado)' : ''}</th>` : ''}${verP ? `<th${ancho}>Permanecen</th>` : ''}</tr></thead>
         <tbody>${filas}</tbody></table></div></details>`;
     }).join('');
     cuerpo().innerHTML = html || `<section class="card"><div class="empty-state">No hay datos entre el ${corta(M.desde)} y el ${corta(M.datos.limite)} con estos filtros.</div></section>`;
@@ -1720,5 +1808,5 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', instalar); else instalar();
   window.tjmAbrir = () => mostrar('mov');
   // Cálculo puro, para las pruebas (Playwright: procesar, permanecen y la foto del día).
-  window.TarjaMovimientos = { procesar, permanecen, rolEn, foto, totalesFoto, leerFecha };
+  window.TarjaMovimientos = { procesar, permanecen, rolEn, relevos, foto, totalesFoto, leerFecha };
 })();
