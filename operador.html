@@ -209,6 +209,17 @@
   .alert { border-radius: 11px; padding: 10px 12px; font-size: .92rem; margin-bottom: 12px; }
   .mt-item { border: 1px solid var(--line); border-radius: 11px; padding: 8px 10px 10px; margin-bottom: 10px; }
   .mt-aviso { background: var(--warn-soft); color: var(--warn); border-radius: 9px; padding: 8px 10px; margin-top: 6px; font-size: .85rem; }
+  .mt-sep { background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-top: 8px; font-size: .9rem; }
+  .mt-sep ol { margin: 6px 0 8px; padding-left: 20px; }
+  .mt-sep li { margin: 2px 0; }
+  .mt-sep .acciones { display: flex; gap: 8px; }
+  .mt-sep .acciones .btn { flex: 1; min-height: 48px; margin: 0; font-size: .95rem; }
+  .pn-item { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; border-top: 1px solid var(--line); }
+  .pn-item:first-of-type { border-top: 0; }
+  .pn-item input { width: 22px; height: 22px; flex: none; margin-top: 1px; }
+  .pn-item .misma { display: flex; gap: 8px; align-items: center; margin-top: 4px; font-size: .85rem; color: var(--warn); }
+  .pn-si { display: flex; gap: 10px; align-items: center; min-height: 48px; font-weight: 600; }
+  .pn-si input { width: 24px; height: 24px; }
   .alert.err { background: var(--danger-soft); color: var(--danger); }
   .alert.info { background: var(--brand-soft); color: var(--text); }
 
@@ -678,6 +689,8 @@
 <div id="sheet-root"></div>
 <div id="toast" class="toast" hidden></div>
 
+<script src="/ui/separar-novedades.js"></script>
+<script src="/ui/colapsar-novedades.js"></script>
 <script>
 (() => {
   'use strict';
@@ -1461,17 +1474,71 @@
       ['Firma del parte', p.firma_parte || '--'], ['Supervisor SMG', p.control_supervisor || '--'],
     ];
     const advertencias = advertenciasIniciales();
+    const fallas = p.novedades && p.ci ? separarNovedades(p.novedades) : [];
+    state.parteNov = { ci: p.ci, items: fallas.map((t) => ({ desc: t, incluir: true, misma: null, usarMisma: false })), cargar: false };
     abrirHoja('Revisá antes de enviar', `
       ${advertencias.map((a) => `<div class="warn-box" style="margin:6px 0 10px;"><strong>Advertencia</strong>${esc(a.texto)}</div>`).join('')}
       <img class="foto-prev" style="max-height:180px;margin-bottom:10px;" src="${state.foto.url}" alt="Foto del parte">
       <dl class="kv">${filas.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}
         <dt class="full" style="margin-top:8px;">Trabajos</dt><dd class="full">${esc(p.descripcion_trabajos)}</dd>
       </dl>
+      ${fallas.length ? '<div class="mt-sep" id="pn-box"></div>' : ''}
       <p class="help" style="margin-top:12px;">Una vez enviado no se puede modificar desde el teléfono.</p>`,
       `<button class="btn" type="button" id="btn-enviar">Enviar parte</button>
        <button class="btn ghost" type="button" data-cancel>Corregir</button>`);
     $('btn-enviar').addEventListener('click', () => enviar(p));
+    if (fallas.length) { pnPintar(); pnBuscarParecidas(); }
   });
+
+  // Novedades desde el parte: vista previa de las fallas; si ya hay una abierta parecida se sugiere «Sigue igual».
+  function pnPintar() {
+    const box = $('pn-box'); const pn = state.parteNov; if (!box || !pn) return;
+    const n = pn.items.length;
+    box.innerHTML = `
+      <label class="pn-si"><input type="checkbox" id="pn-cargar" ${pn.cargar ? 'checked' : ''}>
+        ${n > 1 ? `¿Querés cargar estas ${n} fallas como novedades del equipo?` : '¿Querés cargar esta falla como novedad del equipo?'}</label>
+      <div ${pn.cargar ? '' : 'hidden'}>
+        ${pn.items.map((it, i) => `<div class="pn-item" data-pn="${i}">
+          <input type="checkbox" data-pn-inc ${it.incluir ? 'checked' : ''} aria-label="Cargar ítem ${i + 1}">
+          <div style="flex:1"><b>${i + 1}.</b> ${esc(it.desc)}
+            ${it.misma ? `<label class="misma"><input type="checkbox" data-pn-misma ${it.usarMisma ? 'checked' : ''}>
+              <span>Ya está abierta «${esc(it.misma.descripcion)}» (${esc(mtDias(it.misma.dias))}): <b>sigue igual</b></span></label>` : ''}
+          </div></div>`).join('')}
+        <p class="help" style="margin:6px 0 0">El texto queda igual en el parte.</p>
+      </div>`;
+  }
+  async function pnBuscarParecidas() {
+    const pn = state.parteNov;
+    await Promise.all(pn.items.map(async (it) => {
+      try {
+        const lista = await api(`/operador/api/mt/novedades/parecidas?ci=${encodeURIComponent(pn.ci)}&descripcion=${encodeURIComponent(it.desc)}`);
+        const abierta = lista.find((x) => x.estado !== 'CERRADA');
+        if (abierta) { it.misma = abierta; it.usarMisma = true; }
+      } catch { /* sin aviso */ }
+    }));
+    if (state.parteNov === pn) pnPintar();
+  }
+  $('sheet-root').addEventListener('change', (e) => {
+    const pn = state.parteNov; if (!pn) return;
+    if (e.target.id === 'pn-cargar') { pn.cargar = e.target.checked; pnPintar(); return; }
+    const fila = e.target.closest('[data-pn]'); if (!fila) return;
+    const it = pn.items[Number(fila.dataset.pn)];
+    if (e.target.matches('[data-pn-inc]')) it.incluir = e.target.checked;
+    if (e.target.matches('[data-pn-misma]')) it.usarMisma = e.target.checked;
+  });
+  async function pnEnviar(pn) {
+    const elegidos = pn.items.filter((it) => it.incluir);
+    const items = elegidos.filter((it) => !(it.misma && it.usarMisma))
+      .map((it) => ({ tipo: 'EQUIPO', ci: pn.ci, descripcion: it.desc, prioridad: 'NORMAL' }));
+    const confirmar = elegidos.filter((it) => it.misma && it.usarMisma)
+      .map((it) => ({ novedad_id: it.misma.id, comentario: `Desde el parte: ${it.desc}`.slice(0, 500) }));
+    if (!items.length && !confirmar.length) return '';
+    const r = await api('/operador/api/mt/novedades/reporte', { method: 'POST', body: JSON.stringify({ items, confirmar }) });
+    const partes = [];
+    if (r.novedades.length) partes.push(r.novedades.length > 1 ? `${r.novedades.length} novedades cargadas` : '1 novedad cargada');
+    if (r.confirmadas.length) partes.push(r.confirmadas.length > 1 ? `${r.confirmadas.length} siguen igual` : '1 sigue igual');
+    return partes.join(' y ');
+  }
 
   async function enviar(p) {
     const btn = $('btn-enviar');
@@ -1481,10 +1548,17 @@
       envio.append('datos', JSON.stringify(p));
       envio.append('foto', state.foto.blob, 'parte.jpg');
       const r = await api('/operador/api/partes', { method: 'POST', body: envio });
+      // El parte ya quedó guardado como siempre; las novedades van aparte (todas o ninguna).
+      const pn = state.parteNov && state.parteNov.cargar ? state.parteNov : null;
+      state.parteNov = null;
+      let msjNov = '';
+      if (pn) {
+        try { msjNov = await pnEnviar(pn); } catch (err) { msjNov = null; toast(`El parte se envió, pero las novedades no se cargaron: ${err.message}`, 'err'); }
+      }
       store.set(LAST_KEY, { ci: p.ci, obra: p.obra, cliente: p.cliente, acoplado: p.acoplado, turno: p.turno, control_supervisor: p.control_supervisor });
       store.del(DRAFT_KEY); store.del(FOTO_KEY);
       cerrarSheet();
-      toast(r.mensaje || 'Parte enviado.', 'ok');
+      if (msjNov !== null) toast(`${r.mensaje || 'Parte enviado.'}${msjNov ? ` ${msjNov[0].toUpperCase()}${msjNov.slice(1)}.` : ''}`, 'ok');
       resetFormulario(false);
       cambiarTab('lista');
     } catch (err) {
@@ -1723,7 +1797,8 @@
     }
     return bloques.filter((b) => b.items.length);
   }
-  const mtItem = (desc = '') => ({ desc, urg: false, foto: null, parecidas: [] });
+  // sep: null = no se preguntó; 'una' = el operador eligió dejarla como una sola (no se vuelve a preguntar).
+  const mtItem = (desc = '') => ({ desc, urg: false, foto: null, parecidas: [], sep: null, propuesta: null });
   state.mt.items = [mtItem()];
 
   function mtParHtml(it) {
@@ -1747,10 +1822,36 @@
           <button type="button" class="link" data-foto>${it.foto ? 'Foto lista (cambiar)' : 'Agregar foto (opcional)'}</button>
           <input type="file" accept="image/*" capture="environment" hidden data-foto-in>
         </div>
+        <div data-sep>${mtSepHtml(it)}</div>
         <div data-par>${mtParHtml(it)}</div>
       </div>`).join('');
     mtCuenta();
   }
+  function mtSepHtml(it) {
+    if (!it.propuesta) return '';
+    return `<div class="mt-sep" role="status"><b>Detectamos ${it.propuesta.length} fallas. ¿Las cargamos por separado?</b>
+      <ol>${it.propuesta.map((t) => `<li>${esc(t)}</li>`).join('')}</ol>
+      <div class="acciones"><button type="button" class="btn" data-sep-si>Separar</button>
+        <button type="button" class="btn ghost" data-sep-no>Dejar como una sola</button></div></div>`;
+  }
+  // Devuelve true si el ítem quedó con la propuesta a la vista (sin decidir).
+  function mtProponer(it) {
+    if (it.sep === 'una' || !it.desc.trim()) { it.propuesta = null; return false; }
+    const lista = separarNovedades(it.desc);
+    const antes = JSON.stringify(it.propuesta);
+    it.propuesta = lista.length >= 2 ? lista : null;
+    if (JSON.stringify(it.propuesta) === antes) return !!it.propuesta;  // sin cambios: no rehace los botones que se están tocando
+    const i = state.mt.items.indexOf(it);
+    const el = i >= 0 && $('mt-items').querySelector(`[data-i="${i}"] [data-sep]`);
+    if (el) el.innerHTML = mtSepHtml(it);
+    return !!it.propuesta;
+  }
+  $('mt-items').addEventListener('focusout', (e) => {
+    const ta = e.target.closest('[data-desc]'); if (!ta) return;
+    // Un momento después: si el dedo iba a «Enviar» u otro botón, el aviso no lo corre de lugar antes del toque.
+    const it = mtItemDe(ta);
+    setTimeout(() => { if (state.mt.items.includes(it)) mtProponer(it); }, 300);
+  });
   async function mtRevisar(it) {
     const texto = it.desc; const ci = state.mt.ci;
     let lista = [];
@@ -1769,6 +1870,7 @@
     const ta = e.target.closest('[data-desc]'); if (!ta) return;
     const it = mtItemDe(ta);
     it.desc = ta.value; mtCuenta();
+    if (it.propuesta) { it.propuesta = null; ta.closest('[data-i]').querySelector('[data-sep]').innerHTML = ''; }
     clearTimeout(mtTimers.get(it));
     mtTimers.set(it, setTimeout(() => mtRevisar(it), 700));
   });
@@ -1794,6 +1896,21 @@
   $('mt-items').addEventListener('click', async (e) => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.matches('[data-quitar]')) { state.mt.items.splice(state.mt.items.indexOf(mtItemDe(b)), 1); mtPintarItems(); }
+    else if (b.matches('[data-sep-si]')) {
+      // El ítem se reemplaza por N editables; la urgencia y la foto del original quedan en el primero.
+      const it = mtItemDe(b); const i = state.mt.items.indexOf(it);
+      const nuevos = it.propuesta.map((t, k) => Object.assign(mtItem(t), { sep: 'una' }, k === 0 ? { urg: it.urg, foto: it.foto } : {}));
+      state.mt.items.splice(i, 1, ...nuevos);
+      mtPintarItems();
+      nuevos.forEach((x) => mtRevisar(x));
+      toast(`Quedaron ${nuevos.length} ítems. Revisalos y tocá Enviar.`, 'ok');
+    } else if (b.matches('[data-sep-no]')) {
+      const it = mtItemDe(b);
+      it.sep = 'una'; it.propuesta = null;
+      b.closest('[data-sep]').innerHTML = '';
+      // Si la pregunta salió al tocar Enviar y ya no queda ninguna, se envía tal cual.
+      if (state.mt.enviarAlDecidir && !state.mt.items.some((x) => x.propuesta)) { state.mt.enviarAlDecidir = false; $('mt-enviar').click(); }
+    }
     else if (b.matches('[data-foto]')) b.closest('[data-i]').querySelector('[data-foto-in]').click();
     else if (b.matches('[data-misma]')) {
       const it = mtItemDe(b);
@@ -1819,6 +1936,15 @@
     const llenos = m.items.filter((it) => it.desc.trim());
     if (!m.ci) { toast('Elegí el equipo.', 'err'); return; }
     if (!llenos.length) { toast('Describí al menos una falla.', 'err'); return; }
+    const pendientes = llenos.filter((it) => mtProponer(it));
+    if (pendientes.length) {
+      m.enviarAlDecidir = true;
+      const el = $('mt-items').querySelector(`[data-i="${m.items.indexOf(pendientes[0])}"] [data-sep]`);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      toast(pendientes.length > 1 ? 'Hay ítems con varias fallas: elegí qué hacer con cada uno.' : 'Ese ítem trae varias fallas: elegí qué hacer.', 'err');
+      return;
+    }
+    m.enviarAlDecidir = false;
     e.target.disabled = true;
     try {
       const items = llenos.map((it) => ({ tipo: 'EQUIPO', ci: m.ci, descripcion: it.desc.trim(), prioridad: it.urg ? 'URGENTE' : 'NORMAL' }));

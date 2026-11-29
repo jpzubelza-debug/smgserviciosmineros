@@ -7,6 +7,7 @@
 <title>Mantenimiento · SMG</title>
 <link rel="stylesheet" href="/ui/app.css">
 <script src="/ui/shell.js"></script>
+<script src="/ui/separar-novedades.js"></script>
 <style>
   /* Mantenimiento sobre el design system (/ui/app.css): acá va solo lo propio del módulo */
   #vista { display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
@@ -245,6 +246,9 @@
   const coincide = (obj, q) => !q || JSON.stringify(obj).toLowerCase().includes(q.toLowerCase());
 
   // ---------------------------------------------------------------- novedades
+  const estadoNov = (n) => (n.dividida ? '<span class="chip chip-muted">Dividida</span>' : badge(ESTADO_NOV, n.estado));
+  const enlacesNov = (ids) => ids.map((x) => `<a href="#" data-nov="${x}">#${x}</a>`).join(', ');
+
   async function pintarNovedades(soloFiltro) {
     if (!soloFiltro) {
       $('vista').innerHTML = `${cabecera('Novedades', 'Reportes de fallas desde la web y la app de operadores',
@@ -260,9 +264,9 @@
     $('tabla').innerHTML = filas.length ? `<table class="mt-tbl"><thead><tr><th>#</th><th>Equipo</th><th>Descripción</th><th>Reportó</th><th>Fecha</th>
       <th>Días</th><th>Confirm.</th><th>Prioridad</th><th>Estado</th></tr></thead><tbody>${filas.map((n) => `
       <tr data-id="${n.id}"><td class="muted">${n.id}</td><td><b>${esc(n.objetivo)}</b><div class="small muted">${n.origen === 'APP' ? 'Desde la app' : 'Desde la web'}</div></td>
-      <td>${esc(n.descripcion)}</td><td>${esc(n.reportada_por)}${n.reporte_id ? `<div class="small muted">Reporte #${n.reporte_id}</div>` : ''}</td><td class="num">${fecha(n.creada_en)}</td><td class="num">${dias(n.dias)}</td>
+      <td>${esc(n.descripcion)}${n.posible_multiple ? '<div><span class="chip chip-warn">Varias fallas: separar</span></div>' : ''}</td><td>${esc(n.reportada_por)}${n.reporte_id ? `<div class="small muted">Reporte #${n.reporte_id}</div>` : ''}</td><td class="num">${fecha(n.creada_en)}</td><td class="num">${dias(n.dias)}</td>
       <td class="num">${n.confirmaciones || 0}</td><td>${n.prioridad === 'URGENTE' ? '<span class="chip chip-bad">Urgente</span>' : '<span class="chip">Normal</span>'}</td>
-      <td>${badge(ESTADO_NOV, n.estado)}${n.ot_numero ? ` <span class="small">${esc(n.ot_numero)}</span>` : ''}</td></tr>`).join('')}</tbody></table>`
+      <td>${estadoNov(n)}${n.ot_numero ? ` <span class="small">${esc(n.ot_numero)}</span>` : ''}</td></tr>`).join('')}</tbody></table>`
       : '<div class="empty">No hay novedades con este filtro.</div>';
     pie(filas.length, st.novedades.length);
     $('tabla').querySelectorAll('tr[data-id]').forEach((tr) => tr.addEventListener('click', () => abrirNovedad(tr.dataset.id)));
@@ -537,7 +541,11 @@
   async function abrirNovedad(id) {
     const n = await api(`${API}/novedades/${id}`);
     const resolver = n.estado === 'ABIERTA' && puede('novedades', 'aprobar');
-    drawer(`<h2>Novedad #${n.id} ${badge(ESTADO_NOV, n.estado)}</h2><div class="muted">${esc(n.objetivo)}</div>
+    const separar = n.estado !== 'CERRADA' && puede('novedades', 'aprobar');
+    const divididaEn = n.dividida ? JSON.parse(n.dividida_en) : [];
+    drawer(`<h2>Novedad #${n.id} ${estadoNov(n)}</h2><div class="muted">${esc(n.objetivo)}</div>
+      ${n.dividida_de ? `<div class="small" style="margin-top:4px">Sale de dividir la ${enlacesNov([n.dividida_de])}</div>` : ''}
+      ${n.dividida ? `<div class="small" style="margin-top:4px">Se dividió en ${enlacesNov(divididaEn)}</div>` : ''}
       <h3>Detalle</h3><dl class="mt-kv"><dt>Descripción</dt><dd>${esc(n.descripcion)}</dd><dt>Reportó</dt><dd>${esc(n.reportada_por)} · ${n.origen === 'APP' ? 'App' : 'Web'}</dd>
       <dt>Fecha</dt><dd>${fechaHora(n.creada_en)} · ${dias(n.dias)}</dd><dt>Prioridad</dt><dd>${n.prioridad === 'URGENTE' ? 'Urgente' : 'Normal'}</dd>
       ${n.resuelta_por ? `<dt>Resolvió</dt><dd>${esc(n.resuelta_por)} · ${fechaHora(n.resuelta_en)}</dd><dt>Resolución</dt><dd>${esc(n.resolucion || '')}</dd>` : ''}
@@ -551,10 +559,33 @@
           <div class="grid2" style="margin-top:8px"><div class="field"><label>Prioridad</label><select class="input" id="r-prio"><option value="NORMAL" ${n.prioridad === 'NORMAL' ? 'selected' : ''}>Normal</option><option value="URGENTE" ${n.prioridad === 'URGENTE' ? 'selected' : ''}>Urgente</option></select></div>
           ${n.tipo === 'EQUIPO' ? `<div class="field"><label>Estado del equipo</label>${selectorEstadoEquipo('r-est', '', true)}</div>` : ''}</div></div>
         <div class="field" style="margin-top:8px"><label id="r-lbl">Observación (opcional)</label><textarea class="input" id="r-txt"></textarea></div>
-        <div class="actions"><button class="btn btn-primary" id="r-ok">Confirmar</button></div></div>` : ''}`, (d) => {
+        <div class="actions"><button class="btn btn-primary" id="r-ok">Confirmar</button></div></div>` : ''}
+      ${separar ? `<details id="sep-box" ${n.posible_multiple ? 'open' : ''}><summary><h3 style="display:inline">Separar en varias novedades</h3>${n.posible_multiple ? ' <span class="chip chip-warn">Trae varias fallas</span>' : ''}</summary>
+        <div class="box"><p class="muted small" style="margin-top:0">Revisá y corregí cada ítem. Las nuevas heredan equipo, quién reportó, fecha, urgencia, fotos y confirmaciones${n.estado === 'EN_OT' ? `; la ${esc(n.ot_numero || 'OT')} sigue con la primera` : ''}. Esta queda cerrada como «Dividida» (no se borra).</p>
+          <div id="sep-items"></div>
+          <div class="actions"><button type="button" class="btn" id="sep-mas">${conIcono('plus', 'Agregar ítem')}</button><button class="btn btn-primary" id="sep-ok">Separar</button></div></div></details>` : ''}`, (d) => {
       d.querySelectorAll('[data-ot]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); abrirOrden(a.dataset.ot); }));
       d.querySelectorAll('[data-nov]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); abrirNovedad(a.dataset.nov); }));
       enlazarFotos(d, () => abrirNovedad(n.id));
+      if (separar) {
+        const propuesta = separarNovedades(n.descripcion);
+        const items = propuesta.length > 1 ? propuesta : [n.descripcion, ''];
+        const pintar = () => {
+          $('sep-items').innerHTML = items.map((t, i) => `<div class="field" style="margin-bottom:6px"><label>Ítem ${i + 1}${items.length > 2 ? ` <a href="#" data-sep-quitar="${i}" class="small">Quitar</a>` : ''}</label>
+            <textarea class="input" rows="1" data-sep="${i}" maxlength="2000">${esc(t)}</textarea></div>`).join('');
+          $('sep-items').querySelectorAll('[data-sep]').forEach((ta) => ta.addEventListener('input', () => { items[Number(ta.dataset.sep)] = ta.value; }));
+          $('sep-items').querySelectorAll('[data-sep-quitar]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); items.splice(Number(a.dataset.sepQuitar), 1); pintar(); }));
+        };
+        pintar();
+        $('sep-mas').addEventListener('click', () => { items.push(''); pintar(); const tas = $('sep-items').querySelectorAll('textarea'); tas[tas.length - 1].focus(); });
+        $('sep-ok').addEventListener('click', async (e) => {
+          const llenos = items.map((t) => t.trim()).filter(Boolean);
+          if (llenos.length < 2) { toast('Para separarla hacen falta al menos dos ítems.', true); return; }
+          const r = await accion(e.target, () => post(`${API}/novedades/${n.id}/dividir`, { items: llenos.map((t) => ({ descripcion: t })) }),
+            `Quedaron ${llenos.length} novedades`);
+          if (r) { refrescar(); abrirNovedad(r.original.id); }
+        });
+      }
       if (!resolver) return;
       enlazarMecanicos(d);
       const dec = () => d.querySelector('input[name=dec]:checked').value;

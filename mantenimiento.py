@@ -245,6 +245,12 @@ def migrar(conn):
     # Reporte: varias novedades cargadas juntas (p. ej. el parte del supervisor). Guarda el id de la primera del grupo.
     if "reporte_id" not in {f[1] for f in conn.execute("PRAGMA table_info(mt_novedades)")}:
         conn.execute("ALTER TABLE mt_novedades ADD COLUMN reporte_id INTEGER")
+    # Varias fallas en un solo texto: posible_multiple la marca para revisar; al dividirla, la original queda CERRADA
+    # con dividida_en (ids nuevos, JSON) y cada nueva guarda dividida_de.
+    columnas_nov = {f[1] for f in conn.execute("PRAGMA table_info(mt_novedades)")}
+    for columna, tipo in (("posible_multiple", "INTEGER NOT NULL DEFAULT 0"), ("dividida_de", "INTEGER"), ("dividida_en", "TEXT")):
+        if columna not in columnas_nov:
+            conn.execute(f"ALTER TABLE mt_novedades ADD COLUMN {columna} {tipo}")
     import mantenimiento_checklist  # check list en tres capas (etapa 2); importa este módulo
     mantenimiento_checklist.migrar(conn)
     import mantenimiento_preventivo  # preventivo, repuestos y control del horómetro (etapa 2)
@@ -364,6 +370,9 @@ def opciones(conn):
 def _novedad_dict(conn, f):
     d = dict(f)
     d["dias"] = _dias_desde(f["creada_en"], _fecha_fin_novedad(f))
+    d["dividida"] = bool(d.get("dividida_en"))
+    d["posible_multiple"] = bool(d.get("posible_multiple")) or (
+        f["estado"] != "CERRADA" and len(separar_novedades(f["descripcion"])) >= POSIBLE_MULTIPLE_DESDE)
     if f["tipo"] == "EQUIPO":
         eq = conn.execute("SELECT codigo, marca, modelo, tipo FROM vehiculos WHERE UPPER(TRIM(codigo)) = UPPER(?)", (f["ci"],)).fetchone()
         d["objetivo"] = _equipo_display(eq) if eq else f["ci"]
@@ -427,8 +436,9 @@ def crear_novedad(conn, datos, autor, legajo=None, origen="WEB"):
         cc_id = _cc(conn, datos.get("centro_costo_id"))["id"]
     cur = conn.execute(
         """INSERT INTO mt_novedades (tipo, ci, centro_costo_id, descripcion, prioridad, origen, legajo_reporta,
-           reportada_por, creada_en) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (tipo, ci, cc_id, descripcion, prioridad, origen, legajo, autor, ahora()),
+           reportada_por, creada_en, posible_multiple) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (tipo, ci, cc_id, descripcion, prioridad, origen, legajo, autor, ahora(),
+         1 if len(separar_novedades(descripcion)) >= POSIBLE_MULTIPLE_DESDE else 0),
     )
     if ci and _asegurar_fila(conn, ci)["estado"] == "OPERATIVO":
         cambiar_estado_equipo(conn, ci, "FUNCIONAL", autor, f"Novedad #{cur.lastrowid}: {descripcion[:120]}")
@@ -437,11 +447,52 @@ def crear_novedad(conn, datos, autor, legajo=None, origen="WEB"):
 
 MAX_ITEMS_REPORTE = 80
 
+# --- varias fallas en un solo texto («Cable roto , vidrio trasero , aire no sirve») ---
+# Espejo de ui/separar-novedades.js; los mismos casos se prueban en tests/fixtures/separar_novedades.json.
+_SEP_MINIMO = 4
+_SEP_VINETA = re.compile(r"^\s*(?:\d{1,2}\s*\)|\d{1,2}[.-](?=\s|$)|[-–—•*·>]+)\s*")
+_SEP_CONECTOR = re.compile(r"^(?:y|e)\s+", re.IGNORECASE)
+POSIBLE_MULTIPLE_DESDE = 3  # una novedad suelta que da 3 o más ítems queda marcada para revisar
 
-def crear_reporte(conn, items, autor, legajo=None, origen="WEB"):
-    """Varias novedades de uno o más equipos en un solo envío. Todo o nada: si un ítem falla no se carga ninguno."""
-    if not isinstance(items, list) or not items:
+
+def separar_novedades(texto):
+    """Lista de fallas sueltas. Separa por renglón, «;», « / », viñetas o numeración y comas (no las de «1,5» o «15W,40»).
+    Descarta fragmentos de menos de 4 letras. Si queda uno solo devuelve [texto original]; vacío → []."""
+    original = str(texto or "").strip()
+    if not original:
+        return []
+    fragmentos = []
+    for renglon in re.split(r"\r?\n|;|\s/\s", original):
+        for tramo in re.split(r"\s+(?=\d{1,2}\)\s)", renglon):
+            fragmentos.extend(re.split(r",(?!\d)", _SEP_VINETA.sub("", tramo, count=1)))
+    items = []
+    for crudo in fragmentos:
+        t = _SEP_CONECTOR.sub("", _SEP_VINETA.sub("", crudo, count=1).strip(), count=1)
+        t = re.sub(r"[\s.,;:]+$", "", t).strip()
+        if len(t) < _SEP_MINIMO:
+            continue
+        items.append(t[0].upper() + t[1:])
+    return items if len(items) > 1 else [original]
+
+
+def crear_reporte(conn, items, autor, legajo=None, origen="WEB", confirmar=None):
+    """Varias novedades de uno o más equipos en un solo envío. Todo o nada: si un ítem falla no se carga ninguno.
+    confirmar = [{novedad_id, comentario}]: «sigue igual» de novedades abiertas, en la misma transacción."""
+    confirmar = confirmar or []
+    if not isinstance(confirmar, list) or not all(isinstance(c, dict) for c in confirmar):
+        _err("VALIDACION", "Las confirmaciones deben venir en una lista.")
+    if items is None and confirmar:
+        items = []
+    if not isinstance(items, list) or not (items or confirmar):
         _err("VALIDACION", "Agregá al menos un ítem al reporte.")
+    confirmadas = []
+    for c in confirmar:
+        try:
+            confirmadas.append(confirmar_novedad(conn, int(c.get("novedad_id")), autor, legajo, c.get("comentario") or ""))
+        except (TypeError, ValueError):
+            _err("VALIDACION", "Confirmación inválida.")
+    if not items:
+        return {"reporte_id": None, "novedades": [], "confirmadas": confirmadas}
     if len(items) > MAX_ITEMS_REPORTE:
         _err("VALIDACION", f"Un reporte admite hasta {MAX_ITEMS_REPORTE} ítems.")
     creadas = []
@@ -458,7 +509,83 @@ def crear_reporte(conn, items, autor, legajo=None, origen="WEB"):
         conn.executemany("UPDATE mt_novedades SET reporte_id = ? WHERE id = ?", [(reporte_id, n["id"]) for n in creadas])
         for n in creadas:
             n["reporte_id"] = reporte_id
-    return {"reporte_id": reporte_id, "novedades": creadas}
+    return {"reporte_id": reporte_id, "novedades": creadas, "confirmadas": confirmadas}
+
+
+def dividir_novedad(conn, novedad_id, items, usuario, copiar_foto):
+    """Separa una novedad con varias fallas en N nuevas que heredan equipo, quien reportó, fecha, urgencia, fotos,
+    confirmaciones y reporte. La original queda CERRADA con dividida_en (no se borra). Si estaba en OT, la OT pasa a
+    la primera nueva. copiar_foto(archivo, nueva_id) -> archivo copiado (lo pone main.py). Lo llama _mt_ejecutar: todo o nada."""
+    f = _novedad(conn, novedad_id)
+    if f["estado"] == "CERRADA":
+        _err("VALIDACION", "La novedad ya está cerrada.")
+    if not isinstance(items, list):
+        _err("VALIDACION", "Los ítems deben venir en una lista.")
+    limpios = []
+    for i, item in enumerate(items, 1):
+        texto = item.get("descripcion") if isinstance(item, dict) else item
+        if not str(texto or "").strip():
+            continue
+        try:
+            desc = _texto(texto, "la descripción")
+        except MtError as exc:
+            raise MtError(exc.codigo, f"Ítem {i}: {exc.mensaje}") from None
+        prioridad = str((item.get("prioridad") if isinstance(item, dict) else None) or f["prioridad"]).upper()
+        if prioridad not in PRIORIDADES:
+            _err("VALIDACION", f"Ítem {i}: prioridad inválida.")
+        limpios.append((desc, prioridad))
+    if len(limpios) < 2:
+        _err("VALIDACION", "Para dividirla hacen falta al menos dos ítems.")
+    if len(limpios) > MAX_ITEMS_REPORTE:
+        _err("VALIDACION", f"Se puede dividir en hasta {MAX_ITEMS_REPORTE} ítems.")
+    marca = ahora()
+    confs = conn.execute("SELECT legajo, autor, comentario, creada_en FROM mt_novedad_confirmaciones WHERE novedad_id = ? ORDER BY id",
+                         (f["id"],)).fetchall()
+    fotos_orig = conn.execute("SELECT archivo, bytes, tipo, subida_por, legajo, subida_en FROM mt_fotos WHERE novedad_id = ? ORDER BY id",
+                              (f["id"],)).fetchall()
+    checklist_id = f["checklist_id"] if "checklist_id" in f.keys() else None
+    nuevas = []
+    for n, (desc, prioridad) in enumerate(limpios):
+        hereda_ot = bool(n == 0 and f["estado"] == "EN_OT" and f["ot_id"])
+        cur = conn.execute(
+            """INSERT INTO mt_novedades (tipo, ci, centro_costo_id, descripcion, prioridad, estado, origen, legajo_reporta,
+               reportada_por, creada_en, confirmaciones, ultima_confirmacion_en, reporte_id, checklist_id, dividida_de,
+               resuelta_por, resuelta_en, resolucion, ot_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (f["tipo"], f["ci"], f["centro_costo_id"], desc, prioridad, "EN_OT" if hereda_ot else "ABIERTA", f["origen"],
+             f["legajo_reporta"], f["reportada_por"], f["creada_en"], f["confirmaciones"], f["ultima_confirmacion_en"],
+             f["reporte_id"], checklist_id, f["id"],
+             f["resuelta_por"] if hereda_ot else None, f["resuelta_en"] if hereda_ot else None,
+             f["resolucion"] if hereda_ot else None, f["ot_id"] if hereda_ot else None))
+        nueva = cur.lastrowid
+        nuevas.append(nueva)
+        conn.executemany(
+            "INSERT INTO mt_novedad_confirmaciones (novedad_id, legajo, autor, comentario, creada_en) VALUES (?, ?, ?, ?, ?)",
+            [(nueva, c["legajo"], c["autor"], c["comentario"], c["creada_en"]) for c in confs])
+        for foto in fotos_orig:
+            conn.execute(
+                "INSERT INTO mt_fotos (novedad_id, archivo, bytes, tipo, subida_por, legajo, subida_en) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (nueva, copiar_foto(foto["archivo"], nueva), foto["bytes"], foto["tipo"], foto["subida_por"], foto["legajo"],
+                 foto["subida_en"]))
+        if hereda_ot:
+            conn.execute("UPDATE mt_ordenes SET novedad_id = ? WHERE id = ?", (nueva, f["ot_id"]))
+            _evento(conn, f["ot_id"], "COMENTARIO", f"La novedad #{f['id']} se dividió; la OT sigue con la #{nueva}", usuario)
+    conn.execute(
+        """UPDATE mt_novedades SET estado = 'CERRADA', resuelta_por = ?, resuelta_en = ?, resolucion = ?, dividida_en = ?,
+           posible_multiple = 0, ot_id = NULL WHERE id = ?""",
+        (usuario, marca, "Dividida en " + ", ".join(f"#{x}" for x in nuevas), json.dumps(nuevas), f["id"]))
+    return {"original": _novedad_dict(conn, _novedad(conn, f["id"])),
+            "novedades": [_novedad_dict(conn, _novedad(conn, x)) for x in nuevas]}
+
+
+def listar_posibles_multiples(conn):
+    """Solo lectura: novedades pendientes (abiertas o en OT) cuyo texto da 3 o más fallas."""
+    resultado = []
+    for f in conn.execute("SELECT * FROM mt_novedades WHERE estado IN ('ABIERTA', 'EN_OT') ORDER BY id"):
+        items = separar_novedades(f["descripcion"])
+        if len(items) >= POSIBLE_MULTIPLE_DESDE:
+            resultado.append({"id": f["id"], "ci": f["ci"], "estado": f["estado"], "creada_en": f["creada_en"],
+                              "descripcion": f["descripcion"], "items": items})
+    return resultado
 
 
 # --- novedades parecidas: avisa (no bloquea) cuando lo que se carga se parece a otra del mismo equipo ---

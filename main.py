@@ -17,6 +17,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import smtplib
 import tempfile
@@ -3109,6 +3110,9 @@ class Viaje(BaseModel):
     vehiculo: str = ""
     acompanantes: list[str] = []
     alojamiento: str = "NO"
+    # Opcionales (quedan en raw_json): legajo si el solicitante está en Personal, id si el destino es un centro de costo.
+    solicitante_legajo: str = ""
+    centro_costo_id: int | None = None
 
 @app.post("/viajes")
 def crear_viaje(request: Request, viaje: Viaje):
@@ -19089,6 +19093,8 @@ def _mt_avisar_reporte(resultado):
     if not isinstance(resultado, dict):
         return resultado
     novedades = resultado["novedades"]
+    if not novedades:
+        return resultado
     if len(novedades) == 1:
         _mt_avisar_novedad(novedades[0])
         return resultado
@@ -19500,7 +19506,15 @@ async def mt_novedades_reporte(request: Request):
     """Varias novedades juntas (uno o más equipos, varios ítems por equipo)."""
     perfil = _mt_requiere(request, "novedades", "cargar")
     datos = await _am_json(request)
-    return _mt_avisar_reporte(_mt_ejecutar(lambda conn: mt.crear_reporte(conn, datos.get("items"), _mt_autor(perfil), origen="WEB")))
+    return _mt_avisar_reporte(_mt_ejecutar(lambda conn: mt.crear_reporte(conn, datos.get("items"), _mt_autor(perfil), origen="WEB",
+                                                                         confirmar=datos.get("confirmar"))))
+
+
+@app.get(MT_API + "/novedades/posibles-multiples")
+def mt_novedades_posibles_multiples(request: Request):
+    """Solo lectura: pendientes cuyo texto trae 3 o más fallas (las que convendría dividir)."""
+    _mt_requiere(request, "novedades", "aprobar")
+    return _mt_ejecutar(mt.listar_posibles_multiples, escritura=False)
 
 
 @app.get(MT_API + "/novedades/{novedad_id}")
@@ -19521,6 +19535,36 @@ async def mt_novedad_confirmar(request: Request, novedad_id: int):
     perfil = _mt_requiere(request, "novedades", "cargar")
     datos = await _am_json(request)
     return _mt_ejecutar(lambda conn: mt.confirmar_novedad(conn, novedad_id, _mt_autor(perfil), comentario=datos.get("comentario", "")))
+
+
+@app.post(MT_API + "/novedades/{novedad_id}/dividir")
+async def mt_novedad_dividir(request: Request, novedad_id: int):
+    """Separa una novedad con varias fallas (supervisor / aprobador). La original queda cerrada como «Dividida»."""
+    perfil = _mt_requiere(request, "novedades", "aprobar")
+    datos = await _am_json(request)
+    escritos = []
+
+    def copiar_foto(archivo, nueva_id):
+        # cada novedad nueva tiene su copia: el informe de la OT borra los archivos de las fotos que usa
+        origen = _mt_foto_ruta(archivo)
+        if not os.path.isfile(origen):
+            return archivo
+        marca = datetime.now()
+        relativo = os.path.join(f"{marca:%Y}", f"{marca:%m}", f"nov{nueva_id}_{secrets.token_hex(6)}{os.path.splitext(archivo)[1] or '.jpg'}")
+        destino = _mt_foto_ruta(relativo)
+        os.makedirs(os.path.dirname(destino), exist_ok=True)
+        shutil.copyfile(origen, destino)
+        escritos.append(destino)
+        return relativo
+
+    resultado = _mt_ejecutar(lambda conn: mt.dividir_novedad(conn, novedad_id, datos.get("items"), _mt_autor(perfil), copiar_foto))
+    if not isinstance(resultado, dict):
+        for ruta in escritos:
+            try:
+                os.remove(ruta)
+            except OSError:
+                pass
+    return resultado
 
 
 @app.post(MT_API + "/novedades/{novedad_id}/resolver")
@@ -19813,7 +19857,8 @@ def op_mt_novedades_parecidas(request: Request, ci: str = "", descripcion: str =
 async def op_mt_novedades_reporte(request: Request, payload: dict = Body(...)):
     o = _op_operador(request)
     return _mt_avisar_reporte(_mt_ejecutar(lambda conn: mt.crear_reporte(conn, (payload or {}).get("items"), o["nombre"],
-                                                                         legajo=o["legajo"], origen="APP")))
+                                                                         legajo=o["legajo"], origen="APP",
+                                                                         confirmar=(payload or {}).get("confirmar"))))
 
 
 @app.post("/operador/api/mt/novedades")

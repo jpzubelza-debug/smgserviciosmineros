@@ -255,7 +255,11 @@ document.getElementById("form").addEventListener("submit", async function(e) {
       chofer: document.getElementById("chofer").value,
       vehiculo: document.getElementById("vehiculo").value,
       acompanantes: acompanantesSeleccionados.slice(),
-      alojamiento: document.getElementById("alojamiento").value
+      alojamiento: document.getElementById("alojamiento").value,
+      solicitante_legajo: document.getElementById("solicitante").dataset.legajo || "",
+      centro_costo_id: document.getElementById("destino").dataset.centroCostoId
+        ? Number(document.getElementById("destino").dataset.centroCostoId)
+        : null
     };
 
     const res = await fetch("/viajes", {
@@ -291,7 +295,100 @@ document.getElementById("motivo").addEventListener("input", function() {
   this.style.height = this.scrollHeight + "px";
 });
 
+// --- Autocompletes de Solicitante (personal activo) y Destino (centros de costo activos) ---
+// Los ids #solicitante y #destino no cambian: siguen siendo texto libre. Si el valor coincide
+// con un registro, se guarda la referencia en dataset.legajo / dataset.centroCostoId.
+async function initAutocompletes() {
+  const sol = document.getElementById("solicitante");
+  const des = document.getElementById("destino");
+  if (!sol || !des) return;
+
+  function attachList(input, listId, items) {
+    let dl = document.getElementById(listId);
+    if (!dl) {
+      dl = document.createElement("datalist");
+      dl.id = listId;
+      input.after(dl);
+    }
+    dl.innerHTML = "";
+    for (const it of items) {
+      const o = document.createElement("option");
+      o.value = it.value;
+      if (it.label) o.label = it.label;
+      dl.appendChild(o);
+    }
+    input.setAttribute("list", listId);
+    input.setAttribute("autocomplete", "off");
+  }
+
+  const leerJson = url => fetch(url).then(r => (r.ok ? r.json() : null)).catch(() => null);
+
+  // /api/operaciones/centros-costos exige el módulo Operaciones; si el usuario de Logística
+  // no lo tiene, se usa /recursos/centros-costos (misma tabla, ya filtrada por activos).
+  const [personal, centrosResp] = await Promise.all([
+    leerJson("/personal"),
+    leerJson("/api/operaciones/centros-costos")
+      .then(r => (r && Array.isArray(r.data) ? r.data : leerJson("/recursos/centros-costos"))),
+  ]);
+
+  // --- Solicitante: personal activo (buscable por nombre o legajo) ---
+  const activos = (Array.isArray(personal) ? personal : [])
+    .filter(p => String(p?.activo || "").toUpperCase() === "ACTIVO")
+    .map(p => ({ nombre: String(p.nombre || "").trim(), legajo: String(p.legajo ?? "").trim() }))
+    .filter(p => p.nombre)
+    .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  const porNombre = new Map(activos.map(p => [p.nombre.toUpperCase(), p]));
+  const porLegajo = new Map(activos.filter(p => p.legajo).map(p => [p.legajo.toUpperCase(), p]));
+
+  if (activos.length) {
+    attachList(sol, "dl-solicitantes",
+      activos.map(p => ({ value: p.nombre, label: p.legajo ? `Legajo ${p.legajo}` : "" })));
+    sol.placeholder = "Buscá por nombre o legajo, o escribí uno nuevo";
+  }
+
+  function sincronizarSolicitante(e) {
+    let texto = sol.value.trim();
+    // Si escribió un legajo exacto (algunos navegadores no buscan por el label), se reemplaza por el nombre.
+    if (e?.type === "change" && porLegajo.has(texto.toUpperCase())) {
+      sol.value = porLegajo.get(texto.toUpperCase()).nombre;
+      texto = sol.value;
+    }
+    const p = porNombre.get(texto.toUpperCase());
+    sol.dataset.legajo = p ? p.legajo : "";
+  }
+  sol.addEventListener("input", sincronizarSolicitante);
+  sol.addEventListener("change", sincronizarSolicitante);
+
+  // --- Destino: centros de costo activos como "106 - NOMBRE" ---
+  const centros = (Array.isArray(centrosResp) ? centrosResp : [])
+    .filter(c => c && c.id != null && (c.activo == null || Number(c.activo) === 1))
+    .sort((a, b) => Number(a.id) - Number(b.id));
+  const textoCentro = c => `${c.id} - ${String(c.nombre || "").trim()}`;
+  const centroPorTexto = new Map(centros.map(c => [textoCentro(c).toUpperCase(), c]));
+
+  if (centros.length) {
+    // Reemplaza la lista fija "destinos"; si no se pudieron cargar centros, queda la fija.
+    attachList(des, "dl-destinos",
+      centros.map(c => ({ value: textoCentro(c), label: c.ubicacion || "" })));
+    des.placeholder = "Código o nombre del centro de costo, o escribí el destino";
+  }
+
+  function sincronizarDestino() {
+    const c = centroPorTexto.get(des.value.trim().toUpperCase());
+    des.dataset.centroCostoId = c ? String(c.id) : "";
+  }
+  des.addEventListener("input", sincronizarDestino);
+  des.addEventListener("change", sincronizarDestino);
+
+  // form.reset() no limpia los dataset.
+  document.getElementById("form").addEventListener("reset", () => {
+    sol.dataset.legajo = "";
+    des.dataset.centroCostoId = "";
+  });
+}
+
 configurarRestriccionesFechas();
+initAutocompletes().catch(error => console.error("No se pudieron cargar los autocompletes:", error));
 cargarPersonalYVehiculos().catch(error => {
   console.error("No se pudieron cargar Personal/Vehiculos:", error);
   document.getElementById("mensaje").innerText = "No se pudieron cargar opciones de chofer y vehículo";
