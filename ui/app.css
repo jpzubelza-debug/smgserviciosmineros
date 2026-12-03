@@ -158,6 +158,19 @@ select option { background: var(--surface); color: var(--text); }
 #tjm-cuerpo .tbl td.tjm-sep { background: var(--warning-soft); color: var(--warning-text); font-size: 11px; font-weight: 600; padding-top: 4px; padding-bottom: 4px; }
 #tjm-cuerpo .tjm-vacio { font-style: italic; font-size: 12px; display: inline-block; padding: 4px 0; }
 #tjm-cuerpo .tjm-resumen { margin-top: 4px; }
+/* Permanecen alineados por rol: línea fina al empezar cada rol dentro de una fecha */
+#tjm-cuerpo .tbl tbody tr.tjm-g > td { border-top: 1px solid var(--border-strong); }
+/* Foto del turno: botón en la celda Fecha y panel desplegable debajo de las filas de la fecha */
+#tjm-cuerpo .tjm-foto-btn { margin-top: 6px; padding-left: 4px; }
+#tjm-cuerpo .tjm-foto-btn[aria-expanded="false"] .i { transform: rotate(-90deg); }
+#tjm-cuerpo .tbl td.tjm-foto { background: var(--surface-2); padding: 10px 14px 12px; }
+#tjm-cuerpo .tjm-foto-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 10px 20px; margin-top: 8px; }
+#tjm-cuerpo .tjm-foto-rol { display: flex; align-items: center; gap: 6px; font-size: 12px; padding-bottom: 3px; margin-bottom: 3px; border-bottom: 1px solid var(--border); }
+#tjm-cuerpo .tjm-foto-op { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 1px 0; min-width: 0; }
+#tjm-cuerpo .tjm-foto-op .trunc { flex: 1 1 auto; min-width: 0; }
+#tjm-cuerpo .tjm-foto-op > .muted, #tjm-cuerpo .tjm-foto-op > select.tjm-rol { flex: 0 0 auto; max-width: 130px; font-size: 11px; }
+#tjm-cuerpo .tjm-foto-op > select.tjm-rol { field-sizing: content; }
+#tjm-cuerpo .tjm-foto-op .chip { flex: 0 0 auto; }
 /* Cada empleado en 2 renglones como máximo: el selector de rol compacto entra en la línea del nombre. */
 #tjm-cuerpo .line-item select.tjm-rol {
   height: 18px; min-height: 0; font-size: 11px; line-height: 16px; padding: 0 16px 0 6px; margin: 0 0 0 2px;

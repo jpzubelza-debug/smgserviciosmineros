@@ -1053,6 +1053,7 @@
     op: null,       // /opciones
     datos: null,    // resultado procesado
     cargado: null,  // clave desde|horizonte ya cargada
+    fotos: new Set(), // fechas con el panel «Foto del turno» abierto (clave cc|fecha)
   };
   let abrirGrilla = null; // window.tjAbrir original de la grilla
 
@@ -1133,7 +1134,7 @@
     g.operadores.forEach((o) => {
       const t = tramos(fechas, o.dias);
       const roles = { funciones: o.funciones || [], roles: o.roles || [] };
-      ops.push({ legajo: o.legajo, nombre: o.nombre, regimen: o.regimen, ...roles, t });
+      ops.push({ legajo: o.legajo, nombre: o.nombre, regimen: o.regimen, dni: o.dni, ...roles, t });
       for (let k = 1; k < t.length; k += 1) {
         const cur = t[k];
         if (cur.c === '') continue;                         // pasar a "sin cargar" no es un movimiento
@@ -1143,7 +1144,7 @@
         const de = prev ? prev.c : '';
         if (de === cur.c) continue;
         const sigue = t[k + 1];
-        const base = { legajo: o.legajo, nombre: o.nombre, regimen: o.regimen, ...roles, de, a: cur.c };
+        const base = { legajo: o.legajo, nombre: o.nombre, regimen: o.regimen, dni: o.dni, ...roles, de, a: cur.c };
         if (esCC(cur.c) && cur.ini >= desde && cur.ini <= limite) {
           movs.push({ ...base, cc: cur.c, lado: 'entra', tipo: tipoEntrada(de, cat), fecha: cur.ini,
             // tramo nuevo: hasta cuándo dura (último día en obra) y a qué pasa después
@@ -1335,6 +1336,44 @@
     return filas.concat(sinRol);
   }
 
+  const SIN_ROL = 'Sin asignar';
+  /* Rol con el que se agrupa a quien permanece o ingresa: el del selector (rolEn); si no se eligió, «Sin asignar». */
+  const rolGrupo = (x) => rolEn(x, x.fecha)?.nombre || SIN_ROL;
+  const porRol = (a, b) => (a.rol === SIN_ROL) - (b.rol === SIN_ROL) || a.rol.localeCompare(b.rol, 'es');
+
+  /* Columna Permanecen alineada por rol: junta las filas de relevos (relevos()) y los que permanecen (permanecen())
+   * del mismo rol. Alfabético; «Sin asignar» (relevos sin rol y permanentes sin rol elegido) al final.
+   * Un rol con permanentes y sin relevos queda con movs vacío (la pantalla emite igual una fila). Función pura.
+   * Devuelve [{ rol, movs: [filas de relevos], permanecen: [...] }]. */
+  function agruparPorRol(rel, pe, rolDe = rolGrupo) {
+    const map = new Map();
+    const get = (r) => { if (!map.has(r)) map.set(r, { rol: r, movs: [], permanecen: [] }); return map.get(r); };
+    rel.forEach((r) => get(r.sinRol || !r.rol ? SIN_ROL : r.rol).movs.push(r));
+    pe.forEach((p) => get(rolDe(p)).permanecen.push(p));
+    return [...map.values()].sort(porRol);
+  }
+
+  /* Foto del turno: quienes quedan en obra desde la fecha hasta el próximo cambio = los que permanecen + los que
+   * ingresan ese día (los que salen ese día no). Una persona cuenta una vez (igual que la Dotación). Función pura.
+   * Devuelve [{ rol, gente: [{ ...persona, origen: 'En obra' | 'Ingresa' }] }] por rol, gente por apellido. */
+  function fotoTurno(ingresos, pe, rolDe = rolGrupo) {
+    const vistos = new Set();
+    const map = new Map();
+    const poner = (x, origen) => {
+      const k = String(x.legajo);
+      if (vistos.has(k)) return;
+      vistos.add(k);
+      const r = rolDe(x);
+      if (!map.has(r)) map.set(r, { rol: r, gente: [] });
+      map.get(r).gente.push({ ...x, origen });
+    };
+    pe.forEach((p) => poner(p, 'En obra'));
+    ingresos.forEach((m) => poner(m, 'Ingresa'));
+    const grupos = [...map.values()].sort(porRol);
+    grupos.forEach((g) => g.gente.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')));
+    return grupos;
+  }
+
   const puedeCargar = () => (typeof opPuede === 'function' ? opPuede('tarja_general', 'cargar') : true);
   /* Selector del rol del turno (o el texto si tiene un solo rol / el usuario no puede cargar). desde = primer día del
    * turno en el proyecto: se usa para reflejar el cambio al instante antes de que responda el servidor. */
@@ -1417,6 +1456,27 @@
     return `<span class="chip chip-muted" title="${e(p.legajo)} ${e(p.nombre)} · ${e(rol(p, p.fecha))} · en obra desde ${corta(p.desde)} · ${e(fin)}">
       <b>${e(p.legajo)}</b> ${e(p.nombre)}${conRol(p, p.fecha, p.desde)}${p.regimen !== 'Rotativo' ? ' (diario)' : ''}
       <span class="muted">${p.abierto ? `${dias}+ d` : `hasta ${corta(p.hasta)}`}</span></span>`;
+  }
+
+  /* Panel «Foto del turno» de una fecha: por rol, con el total del rol; DNI y fecha de salida en el tooltip. Cada operador
+   * muestra el rol con el que cumple el período: el selector si tiene varios roles (elegirlo lo guarda desde el inicio de
+   * su turno y lo pasa a ese grupo), o el texto si tiene uno solo. */
+  function panelFoto(grupos, vigencia) {
+    const total = grupos.reduce((n, g) => n + g.gente.length, 0);
+    const nIng = grupos.reduce((n, g) => n + g.gente.filter((p) => p.origen === 'Ingresa').length, 0);
+    const salida = (p) => {
+      const abierto = p.origen === 'Ingresa' ? p.hastaAbierto : p.abierto;
+      return abierto ? 'sin fecha de bajada cargada' : `baja el ${corta(p.hasta)}`;
+    };
+    const op = (p) => `<div class="tjm-foto-op" title="${e(p.legajo)} ${e(p.nombre)} · DNI ${e(p.dni || '—')} · ${e(salida(p))}">
+        <b>${e(p.legajo)}</b><span class="trunc">${e(p.nombre)}</span>
+        ${selRol(p, p.fecha, p.origen === 'Ingresa' ? inicioTurno(p) : p.desde)}
+        <span class="chip ${p.origen === 'Ingresa' ? 'chip-ok' : 'chip-muted'}">${p.origen}</span></div>`;
+    return `<div class="help">Quedan en obra ${vigencia}: los que permanecen más los que ingresan ese día (sin los que salen).
+        <b>${total}</b> operadores · ${total - nIng} en obra · ${nIng} ${nIng === 1 ? 'ingresa' : 'ingresan'}.</div>
+      <div class="tjm-foto-grid">${grupos.map((g) => `<div>
+        <div class="tjm-foto-rol"><b>${e(g.rol)}</b><span class="count-badge">${g.gente.length}</span></div>
+        ${g.gente.map(op).join('')}</div>`).join('')}</div>`;
   }
 
   // ------------------------------------------------------------------ foto del día
@@ -1558,6 +1618,14 @@
       return `<td${cls}>${rolTd}</td>${verE ? `<td${cls}>${ing}</td>` : ''}${verS ? `<td${cls}>${sal}</td>` : ''}`;
     }
 
+    /* Celda Permanecen de un rol: sus permanentes, o «ninguno» si el rol solo tiene movimientos. */
+    function celdaPerm(g) {
+      const n = g.permanecen.length;
+      if (!n) return vacio('ninguno');
+      return `<div class="help" style="margin-bottom:4px">${n} ${n === 1 ? 'sigue' : 'siguen'} en obra${verR ? '' : ` · <b>${e(g.rol)}</b>`}</div>
+        <div class="chip-row">${g.permanecen.map(chipPermanece).join('')}</div>`;
+    }
+
     const html = ccs.map((cc) => {
       const lista = movs.filter((m) => m.cc === cc);
       const fechas = [...new Set(lista.map((m) => m.fecha))].sort();
@@ -1578,26 +1646,40 @@
         const dot = enDot + pe.length;
         if (!hayMov && !pe.length) return '';
         nFilas += 1;
-        // Relevos: una fila por par (o por persona sin par / sin rol); Fecha y Permanecen abarcan todas.
+        // Relevos: una fila por par (o por persona sin par / sin rol), agrupadas por rol. Permanecen: una celda por rol
+        // que abarca las filas de ese rol (un rol que solo tiene permanentes suma una fila sin movimientos). Fecha abarca todas.
         const rel = verR ? relevos(verE ? en : [], verS ? sa : []) : [];
         const nSinRol = rel.filter((r) => r.sinRol).length;
         const nSinPar = pares ? rel.filter((r) => !r.sinRol && !(r.ingresa && r.sale)).length : 0;
-        const internas = rel.filter((r) => !r.sinRol).map(celdasRelevo);
-        if (nSinRol) {
-          internas.push(`<td colspan="${nRel}" class="tjm-sep">Sin rol asignado · ${nSinRol}</td>`);
-          rel.filter((r) => r.sinRol).forEach((r) => internas.push(celdasRelevo(r)));
-        }
-        if (verR && !internas.length) internas.push(`<td colspan="${nRel}">${nada}</td>`);
-        const alto = Math.max(internas.length, 1);
+        const internas = []; // [{ html, grupo: primera fila de un rol }]
+        agruparPorRol(rel, verP ? pe : []).forEach((g) => {
+          const propias = [];
+          if (g.rol === SIN_ROL && g.movs.length) propias.push(`<td colspan="${nRel}" class="tjm-sep">Sin rol asignado · ${nSinRol}</td>`);
+          g.movs.forEach((r) => propias.push(celdasRelevo(r)));
+          if (!propias.length) {
+            propias.push(verR ? `<td><span class="muted">${e(g.rol)}</span></td>${verE ? `<td>${vacio('sin movimientos')}</td>` : ''}${verS ? `<td>${vacio('sin movimientos')}</td>` : ''}` : '');
+          }
+          if (verP) propias[0] += `<td${propias.length > 1 ? ` rowspan="${propias.length}"` : ''}>${celdaPerm(g)}</td>`;
+          propias.forEach((html, i) => internas.push({ html, grupo: i === 0 }));
+        });
+        if (!internas.length) internas.push({ html: `<td colspan="${nRel + Number(verP)}">${nada}</td>`, grupo: true });
+        const alto = internas.length;
         const span = alto > 1 ? ` rowspan="${alto}"` : '';
         const aviso = [nSinPar ? `${nSinPar} sin par` : '', nSinRol ? `${nSinRol} sin rol` : ''].filter(Boolean).join(' · ');
+        // Foto del turno: quedan en obra desde f hasta el próximo cambio del mismo centro de costo (sin depender de "Mostrar").
+        const clave = `${cc}|${f}`;
+        const abierta = M.fotos.has(clave);
+        const ingresos = delDia.filter((m) => m.lado === 'entra');
+        const sig = base.filter((m) => m.cc === cc && m.fecha > f).map((m) => m.fecha).sort()[0];
+        const vigencia = sig ? `del ${corta(f)} al ${corta(sig)}` : `desde el ${corta(f)} en adelante`;
         const fechaTd = `<td${span}><b>${larga(f)}</b><div class="muted">${cuando}</div>
             <div class="muted" title="Dotación: quedan en el proyecto al cierre del día (ingresan + permanecen, sin los que salen).${saDot ? ' Cruce: todos los que estuvieron ese día (dotación + los que salen).' : ''}">Dotación: <b>${dot}</b>${saDot ? ` · cruce: <b>${dot + saDot}</b>` : ''}</div>
-            ${verR ? `<div class="chip-row tjm-resumen">${verE ? `<span class="chip chip-ok">${personasDe(en)} ${personasDe(en) === 1 ? 'ingresa' : 'ingresan'}</span>` : ''}${verS ? `<span class="chip chip-bad">${personasDe(sa)} ${personasDe(sa) === 1 ? 'sale' : 'salen'}</span>` : ''}</div>` : ''}
-            ${aviso ? `<div class="help is-warning-text" title="Sin par: ingresa o sale alguien sin contraparte del mismo rol. Sin rol: falta elegir el rol del turno.">${aviso}</div>` : ''}</td>`;
-        const permTd = verP ? `<td${span}>${pe.length ? `<div class="help" style="margin-bottom:4px">${pe.length} ${pe.length === 1 ? 'sigue' : 'siguen'} en obra</div><div class="chip-row">${pe.map(chipPermanece).join('')}</div>` : nada}</td>` : '';
-        const primera = internas[0] || '';
-        return `<tr class="tjm-f">${fechaTd}${primera}${permTd}</tr>${internas.slice(1).map((c) => `<tr>${c}</tr>`).join('')}`;
+            ${verR || verP ? `<div class="chip-row tjm-resumen">${verE ? `<span class="chip chip-ok">${personasDe(en)} ${personasDe(en) === 1 ? 'ingresa' : 'ingresan'}</span>` : ''}${verS ? `<span class="chip chip-bad">${personasDe(sa)} ${personasDe(sa) === 1 ? 'sale' : 'salen'}</span>` : ''}${verP ? `<span class="chip chip-muted" title="Siguen en obra (ya estaban y no salen ese día)">${pe.length} ${pe.length === 1 ? 'permanece' : 'permanecen'}</span>` : ''}</div>` : ''}
+            ${aviso ? `<div class="help is-warning-text" title="Sin par: ingresa o sale alguien sin contraparte del mismo rol. Sin rol: falta elegir el rol del turno.">${aviso}</div>` : ''}
+            <button type="button" class="btn btn-sm btn-ghost tjm-foto-btn" data-foto="${e(clave)}" aria-expanded="${abierta}" title="Quiénes quedan en obra ${vigencia}">${ic('chevron-down', 'i-sm')}Foto del turno</button></td>`;
+        const nCols = 1 + (verR ? nRel : 0) + Number(verP);
+        const fotoTr = `<tr class="tjm-foto-fila" data-foto="${e(clave)}"${abierta ? '' : ' hidden'}><td colspan="${nCols}" class="tjm-foto">${panelFoto(fotoTurno(ingresos, pe), vigencia)}</td></tr>`;
+        return `<tr class="tjm-f">${fechaTd}${internas[0].html}</tr>${internas.slice(1).map((x) => `<tr${x.grupo ? ' class="tjm-g"' : ''}>${x.html}</tr>`).join('')}${fotoTr}`;
       }).join('');
       if (!nFilas) return '';
       return `<details class="card card-fold" open>
@@ -1612,14 +1694,50 @@
   }
 
   // ------------------------------------------------------------------ exportar
-  function descargarCsv(filas, nombre) {
-    const csv = filas.map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
-    const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' });
+  function descargarBlob(blob, nombre) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = nombre;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  function descargarCsv(filas, nombre) {
+    const csv = filas.map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
+    descargarBlob(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }), nombre);
+  }
+
+  /* Informe de cambio de turno (PDF o Excel) de una fecha del centro de costo elegido. Lo genera el servidor en cada
+   * descarga (no se guarda) con el régimen y el rango que se ven en pantalla. */
+  async function descargarInforme(f, formato) {
+    const url = `${API}/cambio-turno/${encodeURIComponent(M.cc)}/${f}?${new URLSearchParams({ formato, regimen: M.regimen, hasta: M.datos.limite })}`;
+    toast(`Generando el informe de cambio de turno del ${corta(f)}…`);
+    try {
+      let res;
+      try { res = await fetch(url, { credentials: 'same-origin' }); } catch (err) { throw new Error('No se pudo conectar con el servidor.'); }
+      if (!res.ok) { let d = null; try { d = await res.json(); } catch (err) { d = null; } throw new Error((d && d.detail) || `Error ${res.status} del servidor.`); }
+      descargarBlob(await res.blob(), `CT-${M.cc}-${f.replace(/-/g, '')}.${formato}`);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
+  /* Opciones del menú Exportar: el informe de cambio de turno de cada fecha del centro de costo elegido (PDF / Excel) y
+   * el CSV de siempre. En «Foto del día» solo el CSV. */
+  function menuExportar() {
+    const csv = (txt) => `<button type="button" class="menu-item" role="menuitem" data-exp="csv" data-cerrar-menu>${ic('download')}${txt}</button>`;
+    if (!M.datos) return '<div class="menu-head">Cargando…</div>';
+    if (M.horizonte === 0) return csv('Foto del día (CSV)');
+    let inf;
+    if (!M.cc) {
+      inf = '<div class="menu-head">Elegí un centro de costo para emitir el informe de cambio de turno.</div>';
+    } else {
+      const fechas = [...new Set(M.datos.movs.filter((m) => m.cc === M.cc && (!M.regimen || m.regimen === M.regimen)).map((m) => m.fecha))].sort();
+      inf = fechas.length ? fechas.map((f) => `<div class="menu-head"><b>${larga(f)}</b> · CT-${e(M.cc)}-${f.replace(/-/g, '')}</div>
+          <button type="button" class="menu-item" role="menuitem" data-exp="pdf" data-fecha="${f}" data-cerrar-menu>${ic('file-text')}Informe de cambio de turno (PDF)</button>
+          <button type="button" class="menu-item" role="menuitem" data-exp="xlsx" data-fecha="${f}" data-cerrar-menu>${ic('columns')}Informe de cambio de turno (Excel)</button>`).join('<div class="menu-sep"></div>')
+        : '<div class="menu-head">No hay cambios de turno en el período para este centro de costo.</div>';
+    }
+    return `${inf}<div class="menu-sep"></div>${csv('Movimientos filtrados (CSV)')}`;
   }
 
   function exportarFoto() {
@@ -1685,7 +1803,8 @@
           <span class="spacer"></span>
           <button type="button" class="btn btn-sm" id="tjm-hoy">Hoy</button>
           <button type="button" class="btn btn-sm btn-icon" id="tjm-rec" title="Actualizar" aria-label="Actualizar">${ic('refresh', 'i-sm')}</button>
-          <button type="button" class="btn btn-sm" id="tjm-exp" title="Exporta los movimientos filtrados (CSV compatible con Excel)">${ic('download', 'i-sm')}Exportar</button>
+          <button type="button" class="btn btn-sm" id="tjm-exp" aria-haspopup="menu" aria-expanded="false" title="Informe de cambio de turno (PDF / Excel) o movimientos filtrados (CSV)">${ic('download', 'i-sm')}Exportar</button>
+          <div class="menu" id="tjm-exp-menu" role="menu" hidden style="max-height: 60vh; overflow-y: auto; min-width: 290px"></div>
         </div>
         <p class="help" style="padding: 0 16px 12px">Próximos días: cambios de turno desde la fecha elegida (quién sube, quién baja, quién se traslada de un centro de costo a otro y hasta cuándo, y quién permanece en obra). Foto del día: dónde está y en qué estado está cada operador ese día exacto.</p>
       </section>
@@ -1753,9 +1872,28 @@
     $('tjm-bus').addEventListener('input', (ev) => { M.buscar = ev.target.value; render(); });
     $('tjm-hoy').addEventListener('click', () => fijarFecha(M.op?.hoy || M.desde));
     $('tjm-rec').addEventListener('click', () => cargar(true));
-    $('tjm-exp').addEventListener('click', exportar);
+    $('tjm-exp').addEventListener('click', (ev) => {
+      $('tjm-exp-menu').innerHTML = menuExportar();
+      SMG.abrirMenu($('tjm-exp-menu'), ev.currentTarget);
+    });
+    $('tjm-exp-menu').addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-exp]');
+      if (!b) return;
+      if (b.dataset.exp === 'csv') exportar(); else descargarInforme(b.dataset.fecha, b.dataset.exp);
+    });
     $('tjm-cuerpo').addEventListener('change', (ev) => { const s = ev.target.closest('.tjm-rol'); if (s) guardarRol(s); });
-    $('tjm-cuerpo').addEventListener('click', (ev) => { if (ev.target.closest('.tjm-rol')) ev.stopPropagation(); });
+    $('tjm-cuerpo').addEventListener('click', (ev) => {
+      if (ev.target.closest('.tjm-rol')) { ev.stopPropagation(); return; }
+      // Foto del turno: abre / cierra el panel de esa fecha (estado propio por fecha; se conserva al redibujar).
+      const b = ev.target.closest('.tjm-foto-btn');
+      if (!b) return;
+      const k = b.dataset.foto;
+      const abrir = !M.fotos.has(k);
+      if (abrir) M.fotos.add(k); else M.fotos.delete(k);
+      b.setAttribute('aria-expanded', String(abrir));
+      const fila = [...cuerpo().querySelectorAll('tr.tjm-foto-fila')].find((x) => x.dataset.foto === k);
+      if (fila) fila.hidden = !abrir;
+    });
   }
 
   /* Cambia de pestaña sin recargar la grilla (abrir=true la vuelve a pedir al servidor). */
@@ -1807,6 +1945,6 @@
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', instalar); else instalar();
   window.tjmAbrir = () => mostrar('mov');
-  // Cálculo puro, para las pruebas (Playwright: procesar, permanecen y la foto del día).
-  window.TarjaMovimientos = { procesar, permanecen, rolEn, relevos, foto, totalesFoto, leerFecha };
+  // Cálculo puro, para las pruebas (Playwright: procesar, permanecen, agrupación por rol, foto del turno y foto del día).
+  window.TarjaMovimientos = { procesar, permanecen, rolEn, relevos, agruparPorRol, fotoTurno, foto, totalesFoto, leerFecha };
 })();

@@ -19093,6 +19093,33 @@ def tarja_historial(request: Request, legajo: str, fecha: str = ""):
     return _tarja_ejecutar(lambda conn: tarja.historial(conn, legajo, fecha or None), escritura=False)
 
 
+# Informe de cambio de turno (Próximos movimientos): una fecha y un centro de costo, en PDF o Excel.
+# A diferencia del informe de OT no se guarda (informe_archivo): la tarja se sigue editando, así que se genera en cada
+# descarga. Solo lee. regimen / hasta = filtro de régimen y fin del rango que se ven en pantalla.
+@app.get(TARJA_API + "/cambio-turno/{cc_id}/{fecha}")
+def tarja_cambio_turno(request: Request, cc_id: int, fecha: str, formato: str = "pdf", regimen: str = "Rotativo",
+                       hasta: str = ""):
+    import informe_cambio_turno
+    import tarja_cambio_turno as ct
+    perfil = _tarja_requiere(request, "consultar")
+    if formato not in ("pdf", "xlsx"):
+        raise HTTPException(status_code=422, detail="Formato no disponible: use pdf o xlsx.")
+    usuario = perfil.get("nombre_apellido") or perfil.get("usuario") or ""
+    datos = _tarja_ejecutar(lambda conn: ct.armar(conn, cc_id, fecha, regimen, hasta or None, usuario), escritura=False)
+    if isinstance(datos, Response):  # error de validación ya armado por _tarja_ejecutar
+        return datos
+    salida = io.BytesIO()
+    if formato == "pdf":
+        informe_cambio_turno.generar_pdf(datos, salida)
+        tipo = "application/pdf"
+    else:
+        informe_cambio_turno.generar_xlsx(datos, salida)
+        tipo = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return Response(content=salida.getvalue(), media_type=tipo,
+                    headers={"Content-Disposition": f'attachment; filename="{datos["numero"]}.{formato}"',
+                             "Cache-Control": "no-store"})
+
+
 @app.put(TARJA_API + "/rol")
 async def tarja_rol(request: Request):
     """Rol con el que trabaja el operador en un turno (uno de sus roles de Personal); queda para los turnos siguientes."""

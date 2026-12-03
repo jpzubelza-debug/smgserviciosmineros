@@ -353,7 +353,7 @@ def opciones(conn):
 
 
 def _operadores_activos(conn, legajos=None):
-    sql = """SELECT legajo, nombre, COALESCE(NULLIF(regimen_turno, ''), 'Rotativo') AS regimen FROM personal
+    sql = """SELECT legajo, nombre, COALESCE(NULLIF(regimen_turno, ''), 'Rotativo') AS regimen, cuil FROM personal
              WHERE UPPER(TRIM(COALESCE(activo, ''))) = 'ACTIVO'"""
     params = []
     if legajos is not None:
@@ -374,10 +374,17 @@ def _operadores_activos(conn, legajos=None):
                                   WHERE r.legajo IN ({','.join('?' * len(lista))}) ORDER BY r.desde""", lista):
             roles.setdefault(r["legajo"], []).append({"desde": r["desde"], "funcion_id": r["funcion_id"], "nombre": r["nombre"]})
     for o in ops:
+        o["dni"] = dni_de_cuil(o.pop("cuil"))
         o["funciones"] = funciones.get(str(o["legajo"]), [])
         o["funcion"] = personal_funciones.texto(o["funciones"])
         o["roles"] = roles.get(o["legajo"], [])
     return ops
+
+
+def dni_de_cuil(cuil):
+    """Personal guarda el CUIL (20-34009567-9), no el DNI: el DNI es el tramo del medio. None si no está cargado."""
+    d = re.sub(r"\D", "", cuil or "")
+    return str(int(d[2:-1])) if len(d) == 11 else None
 
 
 def _legajo_orden(legajo):
