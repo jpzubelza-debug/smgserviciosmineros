@@ -11576,9 +11576,47 @@ def hs_comp_confirmar(request: Request, rid: int):
 
 
 @app.delete("/gestion_operativa/hs-comp/resoluciones/{rid}")
-def hs_comp_descartar(request: Request, rid: int):
-    _requiere_resolver_hs_comp(request)
-    return _hs_comp_ejecutar(lambda conn: hs_compensables.descartar_borrador(conn, rid))
+def hs_comp_eliminar(request: Request, rid: int):
+    perfil = _requiere_resolver_hs_comp(request)
+    return _hs_comp_ejecutar(lambda conn: hs_compensables.eliminar_borrador(conn, rid, perfil.get("usuario")))
+
+
+@app.post("/gestion_operativa/hs-comp/resoluciones/{rid}/reabrir")
+async def hs_comp_reabrir(request: Request, rid: int):
+    perfil = _requiere_resolver_hs_comp(request)
+    try:
+        datos = await request.json()
+    except ValueError:
+        datos = {}
+    return _hs_comp_ejecutar(lambda conn: hs_compensables.reabrir(conn, rid, perfil.get("usuario"), (datos or {}).get("motivo")),
+                             sincronizar=True)
+
+
+@app.post("/gestion_operativa/hs-comp/resoluciones/{rid}/anular")
+async def hs_comp_anular(request: Request, rid: int):
+    perfil = _requiere_resolver_hs_comp(request)
+    datos = await request.json()
+    return _hs_comp_ejecutar(lambda conn: hs_compensables.anular(conn, rid, perfil.get("usuario"), (datos or {}).get("motivo")))
+
+
+# Export al vuelo (sin archivo en disco): lo puede bajar quien ve el panel, como el informe de una OT.
+# ?filtro=todos (por defecto) | aplican | no_aplican: qué empleados entran en el detalle.
+@app.get("/gestion_operativa/hs-comp/resoluciones/{rid}/export.{formato}")
+def hs_comp_exportar(request: Request, rid: int, formato: str, filtro: str = "todos"):
+    import hs_comp_export
+    if formato not in ("pdf", "xlsx"):
+        raise HTTPException(status_code=404, detail="Formato no disponible: use pdf o xlsx.")
+    if filtro not in hs_comp_export.FILTROS:
+        raise HTTPException(status_code=422, detail="Filtro no válido: use todos, aplican o no_aplican.")
+    _requiere_panel(request, "logistica", "gestion_operativa")
+    detalle = _hs_comp_ejecutar(lambda conn: hs_compensables.obtener(conn, rid), sincronizar=True)
+    if formato == "pdf":
+        contenido, tipo = hs_comp_export.pdf(detalle, MEMBRETE_LOGO_PATH, filtro), "application/pdf"
+    else:
+        contenido, tipo = hs_comp_export.xlsx(detalle, filtro), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    nombre = hs_comp_export.nombre_archivo(detalle["resolucion"], formato, filtro)
+    return Response(content=contenido, media_type=tipo,
+                    headers={"Content-Disposition": f'attachment; filename="{nombre}"', "Cache-Control": "no-store"})
 
 
 @app.get("/gestion_operativa/hs-comp/config")
@@ -19321,72 +19359,18 @@ def _mt_informe_pdf(datos, archivos):
     from io import BytesIO
     from xml.sax.saxutils import escape
     from PIL import Image as PILImage
-    from reportlab.lib import colors
-    from reportlab.lib.enums import TA_CENTER
     from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib.units import mm
-    from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
-                                    Image as FlowImage, KeepTogether, HRFlowable)
+    from reportlab.platypus import Paragraph, Spacer, Image as FlowImage, KeepTogether
+    import smg_pdf
 
     salida = BytesIO()
-    margen = 17 * mm
-    styles = getSampleStyleSheet()
-    normal = ParagraphStyle("OTNormal", parent=styles["BodyText"], fontName="Helvetica", fontSize=8.5,
-                            leading=11.5, spaceAfter=2, wordWrap="LTR")
-    small = ParagraphStyle("OTSmall", parent=normal, fontSize=7.5, leading=9.5)
-    titulo = ParagraphStyle("OTTitulo", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=17,
-                           leading=21, textColor=colors.HexColor("#17365D"), alignment=TA_CENTER, spaceAfter=8)
-    seccion = ParagraphStyle("OTSeccion", parent=styles["Heading2"], fontName="Helvetica-Bold", fontSize=10.5,
-                             leading=13, textColor=colors.HexColor("#17365D"), spaceBefore=9, spaceAfter=5,
-                             keepWithNext=True)
-    etiqueta = ParagraphStyle("OTEtiqueta", parent=small, fontName="Helvetica-Bold")
-
-    def p(valor, estilo=normal):
-        if valor is None or valor == "":
-            valor = "—"
-        texto = escape(str(valor)).replace("\r\n", "\n").replace("\n", "<br/>")
-        return Paragraph(texto, estilo)
-
-    def tabla(filas, anchos=None, encabezado=True):
-        if not filas:
-            return p("Sin registros.", small)
-        t = Table(filas, colWidths=anchos, repeatRows=1 if encabezado else 0, hAlign="LEFT")
-        t.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8EEF5")) if encabezado else ("BACKGROUND", (0, 0), (-1, -1), colors.white),
-            ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#17365D")),
-            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-            ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-            ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ]))
-        return t
-
-    def valor(v, decimales=2):
-        try:
-            return f"{float(v):,.{decimales}f}".replace(",", "X").replace(".", ",").replace("X", ".")
-        except (TypeError, ValueError):
-            return "—" if v is None else str(v)
-
-    def encabezado_pagina(pdf, doc):
-        if os.path.isfile(MEMBRETE_LOGO_PATH):
-            pdf.drawImage(MEMBRETE_LOGO_PATH, margen, A4[1] - 15 * mm, width=34 * mm, height=12 * mm,
-                          preserveAspectRatio=True, anchor="sw", mask="auto")
-        pdf.setFont("Helvetica-Bold", 9)
-        pdf.setFillColor(colors.HexColor("#17365D"))
-        pdf.drawRightString(A4[0] - margen, A4[1] - 11 * mm, f"INFORME DE OT {datos.get('numero', '')}")
-        pdf.setStrokeColor(colors.HexColor("#CBD5E1"))
-        pdf.line(margen, A4[1] - 18 * mm, A4[0] - margen, A4[1] - 18 * mm)
-        pdf.setFont("Helvetica", 7)
-        pdf.setFillColor(colors.HexColor("#64748B"))
-        pdf.drawString(margen, 9 * mm, f"SMG · {datos.get('numero', '')}")
-        pdf.drawRightString(A4[0] - margen, 9 * mm, f"Página {doc.page}")
-
-    doc = SimpleDocTemplate(salida, pagesize=A4, leftMargin=margen, rightMargin=margen,
-                            topMargin=25 * mm, bottomMargin=16 * mm,
-                            title=f"Informe de Orden de Trabajo {datos.get('numero', '')}",
-                            author="SMG")
+    margen = smg_pdf.MARGEN
+    normal, small, titulo, seccion, etiqueta = smg_pdf.NORMAL, smg_pdf.SMALL, smg_pdf.TITULO, smg_pdf.SECCION, smg_pdf.ETIQUETA
+    p, tabla, valor = smg_pdf.parrafo, smg_pdf.tabla, smg_pdf.numero
+    encabezado_pagina = smg_pdf.encabezado_pagina(f"INFORME DE OT {datos.get('numero', '')}", f"SMG · {datos.get('numero', '')}",
+                                                  MEMBRETE_LOGO_PATH)
+    doc = smg_pdf.documento(salida, f"Informe de Orden de Trabajo {datos.get('numero', '')}")
     story = [Paragraph(f"INFORME DE ORDEN DE TRABAJO {escape(str(datos.get('numero', '')))}", titulo)]
     story.append(Paragraph("Datos generales", seccion))
     general = [

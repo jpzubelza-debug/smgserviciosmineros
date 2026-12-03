@@ -19,6 +19,10 @@
     .expandir[aria-expanded="true"] .i { transform: rotate(90deg); }
     .cabecera-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--s3) var(--s4); }
     .cabecera-grid .obs { grid-column: 1 / -1; }
+    #lista td.acciones { white-space: nowrap; text-align: right; overflow: visible; text-overflow: clip; }
+    #lista td.acciones .btn { margin-left: 2px; }
+    #det-acciones { flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+    .emp-head-izq { display: flex; align-items: center; gap: var(--s4); flex-wrap: wrap; }
   </style>
 </head>
 
@@ -51,7 +55,9 @@
           <div class="card-head"><h2 class="card-title">Resoluciones</h2><span class="help" id="lista-sub">&nbsp;</span></div>
           <div class="table-wrap">
             <table class="tbl" id="lista">
-              <thead><tr><th>N.º</th><th>Período</th><th>Estado</th><th class="right">Empleados</th><th class="right">Jornadas pagadas</th><th class="right">Horas arrastradas</th><th>Confirmada</th></tr></thead>
+              <colgroup><col style="width:80px"><col style="width:200px"><col style="width:110px"><col style="width:96px"><col style="width:120px">
+                <col style="width:130px"><col><col style="width:320px"></colgroup>
+              <thead><tr><th>N.º</th><th>Período</th><th>Estado</th><th class="right">Empleados</th><th class="right">Jornadas pagadas</th><th class="right">Horas arrastradas</th><th>Confirmada</th><th class="right">Acciones</th></tr></thead>
               <tbody id="lista-body"></tbody>
             </table>
           </div>
@@ -65,6 +71,15 @@
             <a class="back-link" href="#"><svg class="i i-sm"><use href="#i-left"/></svg>Resoluciones</a>
             <h1 id="det-titulo">Resolución</h1>
             <p class="page-sub" id="det-sub"></p>
+          </div>
+          <div class="head-actions" id="det-acciones">
+            <span class="help" id="det-guardado" hidden>Los cambios del borrador se guardan solos.</span>
+            <a class="btn btn-sm" id="btn-pdf" download><svg class="i i-sm"><use href="#i-download"/></svg>Exportar PDF</a>
+            <a class="btn btn-sm" id="btn-xlsx" download><svg class="i i-sm"><use href="#i-download"/></svg>Exportar Excel</a>
+            <button type="button" class="btn btn-sm" id="btn-reabrir" hidden><svg class="i i-sm"><use href="#i-refresh"/></svg>Reabrir</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-anular" hidden><svg class="i i-sm"><use href="#i-ban"/></svg>Anular</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-descartar" hidden><svg class="i i-sm"><use href="#i-trash"/></svg>Eliminar borrador</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-confirmar" hidden><svg class="i i-sm"><use href="#i-check"/></svg>Confirmar resolución</button>
           </div>
         </div>
         <div id="det-callouts"></div>
@@ -83,7 +98,16 @@
         </section>
 
         <section class="card" aria-labelledby="emp-titulo">
-          <div class="card-head"><h2 class="card-title" id="emp-titulo">Por empleado</h2><span class="help" id="emp-help"></span></div>
+          <div class="card-head">
+            <div class="emp-head-izq"><h2 class="card-title" id="emp-titulo">Por empleado</h2>
+              <div class="seg" role="group" aria-label="Qué empleados mostrar y exportar" id="emp-filtro">
+                <button type="button" data-filtro="todos" aria-pressed="true">Todos <span class="count-badge" data-cuenta="todos">0</span></button>
+                <button type="button" data-filtro="aplican" aria-pressed="false">Aplican <span class="count-badge" data-cuenta="aplican">0</span></button>
+                <button type="button" data-filtro="no_aplican" aria-pressed="false">No aplican <span class="count-badge" data-cuenta="no_aplican">0</span></button>
+              </div>
+            </div>
+            <span class="help" id="emp-help"></span>
+          </div>
           <div class="table-wrap">
             <table class="tbl" id="emp-tabla">
               <colgroup><col style="width:60px"><col style="width:230px"><col style="width:150px"><col style="width:84px"><col style="width:100px">
@@ -99,12 +123,10 @@
           </div>
         </section>
 
-        <div class="action-bar" id="det-acciones" hidden>
-          <span class="help" id="det-guardado">Los cambios del borrador se guardan solos.</span>
-          <span class="spacer"></span>
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-descartar"><svg class="i i-sm"><use href="#i-trash"/></svg>Descartar borrador</button>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-confirmar"><svg class="i i-sm"><use href="#i-check"/></svg>Confirmar resolución</button>
-        </div>
+        <section class="card" aria-labelledby="hist-titulo" id="det-historial" hidden>
+          <div class="card-head"><h2 class="card-title" id="hist-titulo">Historial</h2><span class="help">Quién hizo cada paso y cuándo</span></div>
+          <div class="card-body"><ul class="timeline" id="hist-lista"></ul></div>
+        </section>
       </section>
     </main>
   </div>
@@ -133,7 +155,7 @@
 <script>
 const { $, $$, fmtNum, fmtDia, icon, escapeHtml, pedirJson, toast, confirmar, pedirTexto } = SMG;
 const API = "/gestion_operativa/hs-comp";
-const S = { me: null, editor: false, admin: false, lista: null, det: null, abiertos: new Set() };
+const S = { me: null, editor: false, admin: false, lista: null, det: null, abiertos: new Set(), filtro: "todos" };
 
 const n2 = (v) => fmtNum(v, 2);
 const horas = (v) => `${n2(v)} h`;
@@ -163,7 +185,7 @@ async function mostrar() {
 // Listado
 // =====================================================================================================
 async function cargarLista() {
-  $("#lista-body").innerHTML = `<tr><td colspan="7"><span class="skel" style="width:60%"></span></td></tr>`;
+  $("#lista-body").innerHTML = `<tr><td colspan="8"><span class="skel" style="width:60%"></span></td></tr>`;
   try { S.lista = await pedirJson(`${API}/resoluciones`); }
   catch (e) { toast(`No se pudieron cargar las resoluciones: ${e.message}`, "error"); return; }
   const { resoluciones, config, pendientes } = S.lista;
@@ -185,8 +207,71 @@ async function cargarLista() {
       <td class="num right">${fmtNum(r.aplican)} <span class="muted">/ ${fmtNum(r.empleados)}</span></td>
       <td class="num right">${fmtNum(r.jornadas_pagadas)}</td>
       <td class="num right">${n2(r.saldo_arrastre_hs)}</td>
-      <td>${r.confirmada_en ? `${escapeHtml(fmtDia(r.confirmada_en))} · ${escapeHtml(r.confirmada_por || "")}` : '<span class="muted">—</span>'}</td></tr>`).join("")
-    : `<tr><td class="empty" colspan="7"><b>Todavía no hay resoluciones</b>${S.editor ? "Usá «Resolver período» para liquidar las horas pendientes." : ""}</td></tr>`;
+      <td>${r.confirmada_en ? `${escapeHtml(fmtDia(r.confirmada_en))} · ${escapeHtml(r.confirmada_por || "")}` : '<span class="muted">—</span>'}</td>
+      <td class="acciones">${accionesFila(r)}</td></tr>`).join("")
+    : `<tr><td class="empty" colspan="8"><b>Todavía no hay resoluciones</b>${S.editor ? "Usá «Resolver período» para liquidar las horas pendientes." : ""}</td></tr>`;
+}
+
+const urlExport = (id, fmt) => `${API}/resoluciones/${id}/export.${fmt}`;
+
+function accionesFila(r) {
+  const a = r.acciones || {};
+  const btn = (accion, ico, texto, habilitado, ayuda) => `<button type="button" class="btn btn-ghost btn-sm" data-accion="${accion}"
+      ${habilitado ? "" : "disabled"} title="${escapeHtml(ayuda || texto)}">${icon(ico, "i-sm")}${texto}</button>`;
+  let destructiva = "";
+  if (S.editor && r.estado === "BORRADOR") destructiva = btn("eliminar", "trash", "Eliminar", a.eliminar, a.eliminar ? "Eliminar borrador" : a.bloqueo);
+  else if (S.editor && r.estado === "CONFIRMADA") destructiva = btn("anular", "ban", "Anular", a.anular, a.anular ? "Anular resolución" : a.bloqueo);
+  return `<a class="btn btn-ghost btn-sm" href="#/${r.id}" title="Ver resolución">${icon("eye", "i-sm")}Ver</a>`
+    + `<a class="btn btn-ghost btn-sm" href="${urlExport(r.id, "pdf")}" download title="Exportar PDF">${icon("download", "i-sm")}PDF</a>`
+    + `<a class="btn btn-ghost btn-sm" href="${urlExport(r.id, "xlsx")}" download title="Exportar Excel">${icon("download", "i-sm")}Excel</a>`
+    + destructiva;
+}
+
+// =====================================================================================================
+// Acciones destructivas: el diálogo dice qué va a pasar. «r» es la fila del listado (o lo equivalente del detalle).
+// =====================================================================================================
+const lineasTxt = (r) => `${fmtNum(r.lineas)} ${r.lineas === 1 ? "línea" : "líneas"} de OS (${horas(r.lineas_hs)})`;
+
+async function eliminarBorrador(r) {
+  const ok = await confirmar("¿Eliminar el borrador?",
+    `Se borra el borrador del período ${periodo(r)} (${fmtNum(r.empleados)} ${r.empleados === 1 ? "empleado" : "empleados"}). `
+    + `Las ${lineasTxt(r)} vuelven a Pendiente y se pierden las decisiones tomadas a mano en este borrador. `
+    + "Queda asentado quién lo eliminó y cuándo. No se puede deshacer.",
+    { ok: "Eliminar borrador", peligro: true });
+  if (!ok) return false;
+  try {
+    await pedirJson(`${API}/resoluciones/${r.id}`, { method: "DELETE" });
+    toast("Borrador eliminado");
+    return true;
+  } catch (e) { toast(e.message, "error"); return false; }
+}
+
+async function anularResolucion(r) {
+  const motivo = await pedirTexto(`¿Anular la Resolución N.º ${r.numero}?`,
+    `La resolución no se borra: queda registrada como ANULADA y deja de valer para liquidar (no se ${r.jornadas_pagadas === 1 ? "paga su jornada" : `pagan sus ${fmtNum(r.jornadas_pagadas)} jornadas`}). `
+    + `Las ${lineasTxt(r)} vuelven a Pendiente y las toma la próxima resolución, que arranca del saldo anterior a esta. `
+    + "Quedan asentados tu usuario, la fecha y el motivo.",
+    { etiqueta: "Motivo de la anulación", ok: "Anular resolución", multilinea: true, requerido: true, peligro: true });
+  if (motivo === null) return null;
+  try {
+    const det = await pedirJson(`${API}/resoluciones/${r.id}/anular`, { method: "POST", body: JSON.stringify({ motivo }) });
+    toast(`Resolución N.º ${r.numero} anulada`);
+    return det;
+  } catch (e) { toast(e.message, "error"); return null; }
+}
+
+async function reabrirResolucion(r) {
+  const motivo = await pedirTexto(`¿Reabrir la Resolución N.º ${r.numero}?`,
+    "Vuelve a borrador con el mismo número: se puede editar y deja de valer hasta que la confirmes de nuevo. "
+    + `Se recalculan saldo anterior, jornadas y arrastre con los datos de hoy y el divisor de la resolución (${horas(r.divisor_jornada)}); `
+    + `las ${lineasTxt(r)} vuelven a quedar en resolución. Quedan asentados tu usuario y la fecha.`,
+    { etiqueta: "Motivo (opcional)", ok: "Reabrir", multilinea: true });
+  if (motivo === null) return null;
+  try {
+    const det = await pedirJson(`${API}/resoluciones/${r.id}/reabrir`, { method: "POST", body: JSON.stringify({ motivo }) });
+    toast(`Resolución N.º ${r.numero} reabierta: ahora es un borrador`);
+    return det;
+  } catch (e) { toast(e.message, "error"); return null; }
 }
 
 async function nuevaResolucion(desde = "", hasta = "") {
@@ -212,10 +297,17 @@ function pintarDetalle() {
   SMG.navegacion([nombreRes(r)]);
   document.title = `${nombreRes(r)} · SMG`;
   $("#det-titulo").innerHTML = `${escapeHtml(nombreRes(r))} ${chipEstado(r.estado)}`;
-  $("#det-sub").textContent = `Período ${periodo(r)}` + (r.confirmada_en ? ` · confirmada el ${fmtDia(r.confirmada_en)} por ${r.confirmada_por || "—"}` : ` · creada por ${r.creada_por || "—"}`);
+  $("#det-sub").textContent = `Período ${periodo(r)}` + (r.estado === "ANULADA" ? ` · anulada el ${fmtDia(r.anulada_en)} por ${r.anulada_por || "—"}`
+    : r.confirmada_en ? ` · confirmada el ${fmtDia(r.confirmada_en)} por ${r.confirmada_por || "—"}` : ` · creada por ${r.creada_por || "—"}`);
 
   const call = (cls, ico, t, items) => `<div class="callout ${cls}">${icon(ico)}<div><b>${t}</b><ul>${items.map((x) => `<li>${escapeHtml(x)}</li>`).join("")}</ul></div></div>`;
-  $("#det-callouts").innerHTML = (borrador && bloqueos.length ? call("bad", "ban", "Falta resolver antes de confirmar", bloqueos) : "")
+  const acc = S.det.acciones || {};
+  $("#det-callouts").innerHTML = (r.estado === "ANULADA" ? call("bad", "ban", "Resolución anulada: no vale para liquidar",
+      [`Motivo: ${r.motivo_anulacion || "—"}`, "Sus horas volvieron a Pendiente y las toma la próxima resolución."]) : "")
+    + (borrador && r.numero ? call("info", "info", `Es la Resolución N.º ${r.numero} reabierta`,
+      ["No vale hasta que la confirmes de nuevo; conserva su número. Si no corresponde, confirmala y anulala."]) : "")
+    + (S.editor && r.estado === "CONFIRMADA" && acc.bloqueo ? call("info", "info", "No se puede reabrir ni anular ahora", [acc.bloqueo]) : "")
+    + (borrador && bloqueos.length ? call("bad", "ban", "Falta resolver antes de confirmar", bloqueos) : "")
     + (borrador && avisos.length ? call("warn", "alert", "Para revisar", avisos) : "");
 
   $("#cab-desde").value = r.periodo_desde; $("#cab-hasta").value = r.periodo_hasta;
@@ -224,21 +316,60 @@ function pintarDetalle() {
   ["#cab-desde", "#cab-hasta", "#cab-divisor", "#cab-obs"].forEach((s) => { $(s).disabled = !editable; });
   $("#cab-help").textContent = borrador
     ? "Entran todas las líneas pendientes con fin de OS hasta «Hasta», también las de cierres cargados tarde."
-    : "Confirmada: los números quedan congelados.";
+    : r.estado === "ANULADA" ? "Anulada: se conservan los números que tenía al anularse."
+      : "Confirmada: los números quedan congelados. Para corregirla, reabrila.";
 
   const aplican = empleados.filter((e) => e.aplica).length;
   $("#emp-help").textContent = `${fmtNum(aplican)} de ${fmtNum(empleados.length)} aplican · ${fmtNum(totales.lineas)} ${totales.lineas === 1 ? "línea" : "líneas"} de OS`;
-  $("#emp-body").innerHTML = empleados.length ? empleados.map((e) => filaEmpleado(e, editable)).join("")
-    : '<tr><td class="empty" colspan="10"><b>Sin horas en el período</b>No hay líneas pendientes con fin de OS hasta la fecha «Hasta».</td></tr>';
-  $("#emp-foot").innerHTML = empleados.length ? `<tr><td></td><td>Totales</td><td></td>
-      <td class="num right">${n2(totales.saldo_anterior_hs)}</td><td class="num right">${n2(totales.horas_periodo_hs)}</td><td class="num right">0,00</td>
-      <td class="num right">${n2(totales.total_hs)}</td><td class="num right"><b>${fmtNum(totales.jornadas_pagadas)}</b></td>
-      <td class="num right">${n2(totales.saldo_arrastre_hs)}</td><td></td></tr>` : "";
+  // Filtro Todos / Aplican / No aplican: filtra la tabla y lo que bajan los export.
+  const cuenta = { todos: empleados.length, aplican, no_aplican: empleados.length - aplican };
+  $$("#emp-filtro [data-filtro]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.filtro === S.filtro)));
+  $$("#emp-filtro [data-cuenta]").forEach((c) => { c.textContent = fmtNum(cuenta[c.dataset.cuenta]); });
+  const visibles = S.filtro === "todos" ? empleados : empleados.filter((e) => e.aplica === (S.filtro === "aplican"));
+  $("#emp-body").innerHTML = visibles.length ? visibles.map((e) => filaEmpleado(e, editable)).join("")
+    : !empleados.length ? '<tr><td class="empty" colspan="10"><b>Sin horas en el período</b>No hay líneas pendientes con fin de OS hasta la fecha «Hasta».</td></tr>'
+      : `<tr><td class="empty" colspan="10"><b>Ningún empleado ${S.filtro === "aplican" ? "aplica" : "queda sin aplicar"}</b>Elegí «Todos» para ver la resolución completa.</td></tr>`;
+  // Totales: los que aplican; con «No aplican», la suma de esos (horas que no se pagan).
+  const suman = empleados.filter((e) => e.aplica === (S.filtro !== "no_aplican"));
+  const sum = (k) => suman.reduce((a, e) => a + Number(e[k] || 0), 0);
+  $("#emp-foot").innerHTML = visibles.length ? `<tr><td></td><td>Totales (${S.filtro === "no_aplican" ? "no aplican" : "aplican"})</td><td></td>
+      <td class="num right">${n2(sum("saldo_anterior_hs"))}</td><td class="num right">${n2(sum("horas_periodo_hs"))}</td><td class="num right">${n2(sum("ajustes_hs"))}</td>
+      <td class="num right">${n2(sum("total_hs"))}</td><td class="num right"><b>${fmtNum(sum("jornadas_pagadas"))}</b></td>
+      <td class="num right">${n2(sum("saldo_arrastre_hs"))}</td><td></td></tr>` : "";
 
-  $("#det-acciones").hidden = !editable;
+  // Acciones: exportar siempre; el resto según estado, transiciones posibles y permiso de resolver.
+  const qFiltro = S.filtro === "todos" ? "" : `?filtro=${S.filtro}`;
+  const queBaja = { todos: "toda la resolución", aplican: "solo los que aplican", no_aplican: "solo los que no aplican" }[S.filtro];
+  $("#btn-pdf").href = urlExport(r.id, "pdf") + qFiltro;
+  $("#btn-xlsx").href = urlExport(r.id, "xlsx") + qFiltro;
+  $("#btn-pdf").title = `PDF con ${queBaja}`;
+  $("#btn-xlsx").title = `Excel con ${queBaja}`;
+  $("#det-guardado").hidden = !editable;
+  $("#btn-confirmar").hidden = !editable;
   $("#btn-confirmar").disabled = bloqueos.length > 0;
   $("#btn-confirmar").title = bloqueos.length ? bloqueos.join("\n") : "";
+  $("#btn-descartar").hidden = !editable || !!r.numero;
+  const confirmada = S.editor && r.estado === "CONFIRMADA";
+  $("#btn-reabrir").hidden = !confirmada;
+  $("#btn-reabrir").disabled = !acc.reabrir;
+  $("#btn-reabrir").title = acc.reabrir ? "Volver a borrador para corregirla" : (acc.bloqueo || "");
+  $("#btn-anular").hidden = !confirmada;
+  $("#btn-anular").disabled = !acc.anular;
+  $("#btn-anular").title = acc.anular ? "Anular: queda el registro y sus horas vuelven a Pendiente" : (acc.bloqueo || "");
+
+  const EV = { CREADA: ["Creada", ""], CONFIRMADA: ["Confirmada", "ok"], REABIERTA: ["Reabierta", "warn"], ANULADA: ["Anulada", "bad"], ELIMINADA: ["Eliminada", "bad"] };
+  const eventos = S.det.eventos || [];
+  $("#det-historial").hidden = !eventos.length;
+  $("#hist-lista").innerHTML = eventos.slice().reverse().map((ev) => {
+    const [t, c] = EV[ev.accion] || [ev.accion, ""];
+    return `<li><span class="tl-dot ${c}"></span><div><div class="tl-head"><b>${t}</b><span class="tl-meta">${escapeHtml(fmtDia(ev.fecha))} ${escapeHtml(String(ev.fecha || "").slice(11, 16))} · ${escapeHtml(ev.usuario || "—")}</span></div>`
+      + (ev.detalle ? `<div class="tl-body">${escapeHtml(ev.detalle)}</div>` : "") + "</div></li>";
+  }).join("");
 }
+
+// Lo que necesitan los diálogos, armado desde el detalle (mismos campos que una fila del listado).
+const resumenDetalle = () => ({ ...S.det.resolucion, empleados: S.det.totales.empleados, jornadas_pagadas: S.det.totales.jornadas_pagadas,
+  lineas: S.det.totales.lineas, lineas_hs: S.det.totales.lineas_hs });
 
 function filaEmpleado(e, editable) {
   const clave = escapeHtml(e.empleado_clave), abierto = S.abiertos.has(e.empleado_clave);
@@ -324,12 +455,15 @@ async function confirmarResolucion() {
 }
 
 async function descartar() {
-  if (!await confirmar("¿Descartar el borrador?", "Las líneas vuelven a Pendiente y se pierden las decisiones tomadas a mano en este borrador.", { ok: "Descartar", peligro: true })) return;
-  try {
-    await pedirJson(`${API}/resoluciones/${S.det.resolucion.id}`, { method: "DELETE" });
-    toast("Borrador descartado");
-    location.hash = "";
-  } catch (e) { toast(e.message, "error"); }
+  if (await eliminarBorrador(resumenDetalle())) location.hash = "";
+}
+async function anularDesdeDetalle() {
+  const det = await anularResolucion(resumenDetalle());
+  if (det) { S.det = det; pintarDetalle(); } else await cargarDetalle(S.det.resolucion.id);
+}
+async function reabrirDesdeDetalle() {
+  const det = await reabrirResolucion(resumenDetalle());
+  if (det) { S.det = det; pintarDetalle(); } else await cargarDetalle(S.det.resolucion.id);
 }
 
 // =====================================================================================================
@@ -371,8 +505,20 @@ function enlazar() {
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !SMG.hayDialogoAbierto() && !$("#modal-param").hidden) $("#modal-param").hidden = true; });
 
   const irA = (tr) => { if (tr && tr.dataset.id) location.hash = `#/${tr.dataset.id}`; };
-  $("#lista-body").addEventListener("click", (e) => irA(e.target.closest("tr[data-id]")));
-  $("#lista-body").addEventListener("keydown", (e) => { if (e.key === "Enter") irA(e.target.closest("tr[data-id]")); });
+  $("#lista-body").addEventListener("click", async (e) => {
+    const tr = e.target.closest("tr[data-id]");
+    const b = e.target.closest("button[data-accion]");
+    if (b && tr) {
+      const r = S.lista.resoluciones.find((x) => String(x.id) === tr.dataset.id);
+      if (!r) return;
+      const hecho = b.dataset.accion === "eliminar" ? await eliminarBorrador(r) : await anularResolucion(r);
+      if (hecho) await cargarLista();
+      return;
+    }
+    if (e.target.closest("a, button")) return;   // Ver / PDF / Excel siguen su enlace
+    irA(tr);
+  });
+  $("#lista-body").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.target.closest("a, button")) irA(e.target.closest("tr[data-id]")); });
 
   $("#cab-desde").addEventListener("change", (e) => { if (e.target.value) guardar({ desde: e.target.value }); });
   $("#cab-hasta").addEventListener("change", (e) => { if (e.target.value) guardar({ hasta: e.target.value }); });
@@ -396,6 +542,12 @@ function enlazar() {
   });
   $("#btn-confirmar").addEventListener("click", confirmarResolucion);
   $("#btn-descartar").addEventListener("click", descartar);
+  $("#btn-anular").addEventListener("click", anularDesdeDetalle);
+  $("#emp-filtro").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-filtro]");
+    if (b && b.dataset.filtro !== S.filtro) { S.filtro = b.dataset.filtro; pintarDetalle(); }
+  });
+  $("#btn-reabrir").addEventListener("click", reabrirDesdeDetalle);
 }
 
 document.addEventListener("DOMContentLoaded", async () => {

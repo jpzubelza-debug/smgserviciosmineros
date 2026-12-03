@@ -10,6 +10,12 @@ Este módulo agrega la decisión, separada del cálculo:
 - hs_comp_resolucion_empleado: resultado por persona (aplica, por qué, saldo anterior, horas, jornadas, arrastre).
   Todo lo calculado se guarda: una resolución confirmada muestra siempre los mismos números.
 - hs_comp_ajuste: renglones sin OS (horas de taller, descuentos). La tabla existe; la carga llega en la etapa 4.
+- hs_comp_resolucion_evento: asiento de cada paso (creada, confirmada, reabierta, anulada, eliminada), con usuario y
+  fecha. No tiene FK: el asiento de un borrador eliminado sobrevive a la resolución.
+
+Estados: BORRADOR → (confirmar) CONFIRMADA → (anular) ANULADA, final. Una CONFIRMADA puede reabrirse (vuelve a
+BORRADOR con el mismo N.º y se recalcula). Reabrir y anular solo valen para la última confirmada: la siguiente toma
+su arrastre como saldo anterior. Un borrador nunca confirmado se elimina de verdad; uno reabierto no (ya tiene N.º).
 
 Regla por defecto: aplica quien tenga la función «Mecánico» entre sus funciones de Personal, salvo la marca manual
 personal.aplica_hs_comp_override (NULL = regla, 1 = aplica siempre, 0 = nunca).
@@ -127,6 +133,12 @@ def migrar(conn):
             empleado_clave TEXT NOT NULL, legajo TEXT,
             fecha TEXT, concepto TEXT NOT NULL, horas REAL NOT NULL DEFAULT 0,
             creado_por TEXT, creado_en TEXT)""")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS hs_comp_resolucion_evento (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            resolucion_id INTEGER NOT NULL, numero INTEGER,
+            accion TEXT NOT NULL, usuario TEXT, fecha TEXT NOT NULL, detalle TEXT)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_hs_comp_evento_res ON hs_comp_resolucion_evento (resolucion_id)")
 
 
 # ------------------------------------------------------------------------------------------------ configuración
@@ -310,6 +322,42 @@ def _resolucion(conn, rid):
     return dict(r)
 
 
+def _asentar(conn, res, accion, usuario, detalle=None):
+    conn.execute("""INSERT INTO hs_comp_resolucion_evento (resolucion_id, numero, accion, usuario, fecha, detalle)
+                    VALUES (?, ?, ?, ?, ?, ?)""", (res["id"], res.get("numero"), accion, usuario, _ahora(), detalle))
+
+
+def _posterior_confirmada(conn, res):
+    """La primera resolución confirmada con N.º mayor (la que tomó el arrastre de esta), o None."""
+    r = conn.execute("""SELECT numero FROM hs_comp_resolucion WHERE estado = 'CONFIRMADA' AND numero > ?
+                         ORDER BY numero LIMIT 1""", (res["numero"] or 0,)).fetchone()
+    return r["numero"] if r else None
+
+
+def _exigir_ultima(conn, res, verbo):
+    posterior = _posterior_confirmada(conn, res)
+    if posterior:
+        raise HsCompError(409, f"No se puede {verbo} la Resolución N.º {res['numero']}: la N.º {posterior} ya tomó su "
+                               f"arrastre como saldo anterior. Primero reabrí o anulá la N.º {posterior}.")
+
+
+def _fmt(v):
+    return f"{float(v or 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _dia(v, con_hora=False):
+    """«2026-12-02 21:09:46» → «02/12/2026 21:09» (o solo la fecha)."""
+    t = str(v or "").strip()
+    if len(t) < 10:
+        return t or "—"
+    dia = f"{t[8:10]}/{t[5:7]}/{t[0:4]}"
+    return f"{dia} {t[11:16]}" if con_hora and len(t) >= 16 else dia
+
+
+def _n(cantidad, singular, plural=None):
+    return f"{cantidad} {singular if cantidad == 1 else (plural or singular + 's')}"
+
+
 def _saldos_anteriores(conn, personal, excluir_id):
     """empleado → arrastre de la última resolución confirmada en la que figura; si no figura en ninguna, su saldo inicial."""
     saldos = {}
@@ -408,6 +456,7 @@ def crear_borrador(conn, datos, usuario):
                        (desde, hasta, cfg["divisor_jornada"], cfg["jornada_base_hs"],
                         str(datos.get("observaciones") or "").strip() or None, usuario, _ahora(), _ahora()))
     _refrescar(conn, _resolucion(conn, cur.lastrowid))
+    _asentar(conn, _resolucion(conn, cur.lastrowid), "CREADA", usuario, f"Período {_dia(desde)} al {_dia(hasta)}")
     return {"id": cur.lastrowid, "existente": False}
 
 
@@ -415,7 +464,7 @@ def actualizar_borrador(conn, rid, datos, usuario):
     """Período, divisor, observaciones y decisiones [{empleado_clave, aplica, motivo}] de un borrador."""
     res = _resolucion(conn, rid)
     if res["estado"] != "BORRADOR":
-        raise HsCompError(409, "La resolución ya está confirmada: no se puede editar.")
+        raise HsCompError(409, "La resolución no está en borrador: no se puede editar. Si está confirmada, reabrila.")
     cambios = {}
     if "desde" in datos:
         cambios["periodo_desde"] = _fecha_valida(datos["desde"], "Desde")
@@ -453,16 +502,67 @@ def actualizar_borrador(conn, rid, datos, usuario):
     return obtener(conn, rid, refrescar=False)
 
 
-def descartar_borrador(conn, rid):
+def eliminar_borrador(conn, rid, usuario):
+    """Borrado real de un borrador nunca confirmado: sus líneas vuelven a PENDIENTE. Queda el asiento."""
     res = _resolucion(conn, rid)
     if res["estado"] != "BORRADOR":
-        raise HsCompError(409, "Solo se puede descartar un borrador.")
+        raise HsCompError(409, "Solo se puede eliminar un borrador. Una resolución confirmada se anula.")
+    if res["numero"]:
+        raise HsCompError(409, f"Este borrador es la Resolución N.º {res['numero']} reabierta: no se puede eliminar. "
+                               "Confirmala de nuevo y, si no corresponde, anulala.")
+    lineas = conn.execute("""SELECT COUNT(*) AS n, COALESCE(SUM(horas_compensables), 0) AS h FROM hs_comp_linea
+                              WHERE resolucion_id = ? AND estado = 'EN_RESOLUCION'""", (rid,)).fetchone()
+    empleados = conn.execute("SELECT COUNT(*) FROM hs_comp_resolucion_empleado WHERE resolucion_id = ?", (rid,)).fetchone()[0]
+    _asentar(conn, res, "ELIMINADA", usuario,
+             f"Borrador del período {_dia(res['periodo_desde'])} al {_dia(res['periodo_hasta'])} · {_n(empleados, 'empleado')} · "
+             f"{_n(lineas['n'], 'línea')} de OS ({_fmt(lineas['h'])} h) {'vuelve' if lineas['n'] == 1 else 'vuelven'} a pendiente")
     conn.execute("""UPDATE hs_comp_linea SET estado = 'PENDIENTE', resolucion_id = NULL, actualizado_en = ?
                      WHERE resolucion_id = ? AND estado = 'EN_RESOLUCION'""", (_ahora(), rid))
     conn.execute("DELETE FROM hs_comp_ajuste WHERE resolucion_id = ?", (rid,))
     conn.execute("DELETE FROM hs_comp_resolucion_empleado WHERE resolucion_id = ?", (rid,))
     conn.execute("DELETE FROM hs_comp_resolucion WHERE id = ?", (rid,))
     return {"ok": True}
+
+
+def reabrir(conn, rid, usuario, motivo=None):
+    """CONFIRMADA → BORRADOR con el mismo N.º: las líneas vuelven a EN_RESOLUCION y todo se recalcula al refrescar."""
+    res = _resolucion(conn, rid)
+    if res["estado"] != "CONFIRMADA":
+        raise HsCompError(409, "Solo se puede reabrir una resolución confirmada.")
+    _exigir_ultima(conn, res, "reabrir")
+    abierto = conn.execute("SELECT id, numero FROM hs_comp_resolucion WHERE estado = 'BORRADOR' LIMIT 1").fetchone()
+    if abierto:
+        raise HsCompError(409, "Ya hay un borrador abierto: confirmalo o eliminalo antes de reabrir otra resolución.")
+    ahora = _ahora()
+    detalle = f"Estaba confirmada el {_dia(res['confirmada_en'], True)} por {res['confirmada_por'] or '—'}"
+    motivo = str(motivo or "").strip()
+    _asentar(conn, res, "REABIERTA", usuario, f"{detalle}. Motivo: {motivo}" if motivo else detalle)
+    conn.execute("""UPDATE hs_comp_resolucion SET estado = 'BORRADOR', confirmada_por = NULL, confirmada_en = NULL,
+                                                  actualizada_en = ? WHERE id = ?""", (ahora, rid))
+    conn.execute("""UPDATE hs_comp_linea SET estado = 'EN_RESOLUCION', aplicada = NULL, motivo_no_aplica = NULL, actualizado_en = ?
+                     WHERE resolucion_id = ? AND estado = 'RESUELTA'""", (ahora, rid))
+    return obtener(conn, rid)
+
+
+def anular(conn, rid, usuario, motivo):
+    """CONFIRMADA → ANULADA. El registro y sus números quedan; las líneas vuelven a PENDIENTE para la próxima."""
+    motivo = str(motivo or "").strip()
+    if not motivo:
+        raise HsCompError(422, "Indicá el motivo de la anulación.")
+    res = _resolucion(conn, rid)
+    if res["estado"] != "CONFIRMADA":
+        raise HsCompError(409, "Solo se puede anular una resolución confirmada. Un borrador se elimina.")
+    _exigir_ultima(conn, res, "anular")
+    ahora = _ahora()
+    lineas = conn.execute("""SELECT COUNT(*) AS n, COALESCE(SUM(horas_compensables), 0) AS h FROM hs_comp_linea
+                              WHERE resolucion_id = ? AND estado = 'RESUELTA'""", (rid,)).fetchone()
+    conn.execute("""UPDATE hs_comp_linea SET estado = 'PENDIENTE', resolucion_id = NULL, aplicada = NULL, motivo_no_aplica = NULL,
+                                             actualizado_en = ? WHERE resolucion_id = ? AND estado = 'RESUELTA'""", (ahora, rid))
+    conn.execute("""UPDATE hs_comp_resolucion SET estado = 'ANULADA', anulada_por = ?, anulada_en = ?, motivo_anulacion = ?,
+                                                  actualizada_en = ? WHERE id = ?""", (usuario, ahora, motivo, ahora, rid))
+    _asentar(conn, res, "ANULADA", usuario,
+             f"Motivo: {motivo} · {_n(lineas['n'], 'línea')} de OS ({_fmt(lineas['h'])} h) {'vuelve' if lineas['n'] == 1 else 'vuelven'} a pendiente")
+    return obtener(conn, rid, refrescar=False)
 
 
 def _controles(conn, res, empleados):
@@ -521,12 +621,37 @@ def obtener(conn, rid, refrescar=True):
         "horas_periodo_hs": _r2(sum(e["horas_periodo_hs"] for e in aplican)),
         "saldo_anterior_hs": _r2(sum(e["saldo_anterior_hs"] for e in aplican)),
         "total_hs": _r2(sum(e["total_hs"] for e in aplican)),
-        "jornadas_pagadas": sum(int(e["jornadas_pagadas"] or 0) for e in empleados),
-        "saldo_arrastre_hs": _r2(sum(e["saldo_arrastre_hs"] for e in empleados)),
+        "ajustes_hs": _r2(sum(e["ajustes_hs"] for e in aplican)),
+        "jornadas_pagadas": sum(int(e["jornadas_pagadas"] or 0) for e in aplican),
+        "saldo_arrastre_hs": _r2(sum(e["saldo_arrastre_hs"] for e in aplican)),
         "lineas": sum(int(e["lineas"] or 0) for e in empleados),
+        "lineas_hs": _r2(sum(float(l["horas_compensables"] or 0) for ls in lineas.values() for l in ls)),
     }
     bloqueos, avisos = _controles(conn, res, empleados) if res["estado"] == "BORRADOR" else ([], [])
-    return {"resolucion": res, "empleados": empleados, "totales": totales, "bloqueos": bloqueos, "avisos": avisos}
+    eventos = [dict(r) for r in conn.execute(
+        "SELECT accion, usuario, fecha, detalle FROM hs_comp_resolucion_evento WHERE resolucion_id = ? ORDER BY id", (rid,))]
+    return {"resolucion": res, "empleados": empleados, "totales": totales, "bloqueos": bloqueos, "avisos": avisos,
+            "eventos": eventos, "acciones": _acciones(conn, res)}
+
+
+def _acciones(conn, res):
+    """Qué transiciones admite la resolución (sin mirar permisos del usuario) y, si no, por qué."""
+    out = {"eliminar": False, "reabrir": False, "anular": False, "bloqueo": None}
+    if res["estado"] == "BORRADOR":
+        out["eliminar"] = not res["numero"]
+        if res["numero"]:
+            out["bloqueo"] = f"Es la N.º {res['numero']} reabierta: no se elimina; confirmala y, si no corresponde, anulala."
+    elif res["estado"] == "CONFIRMADA":
+        posterior = _posterior_confirmada(conn, res)
+        if posterior:
+            out["bloqueo"] = f"La N.º {posterior} ya tomó su arrastre: para reabrir o anular esta, primero reabrí o anulá la N.º {posterior}."
+        else:
+            out["anular"] = True
+            hay_borrador = conn.execute("SELECT 1 FROM hs_comp_resolucion WHERE estado = 'BORRADOR' LIMIT 1").fetchone()
+            out["reabrir"] = not hay_borrador
+            if hay_borrador:
+                out["bloqueo"] = "Hay un borrador abierto: confirmalo o eliminalo para poder reabrir esta."
+    return out
 
 
 def confirmar(conn, rid, usuario):
@@ -536,7 +661,7 @@ def confirmar(conn, rid, usuario):
     detalle = obtener(conn, rid)
     if detalle["bloqueos"]:
         raise HsCompError(409, " ".join(detalle["bloqueos"]))
-    numero = int(conn.execute("SELECT COALESCE(MAX(numero), 0) + 1 FROM hs_comp_resolucion").fetchone()[0])
+    numero = res["numero"] or int(conn.execute("SELECT COALESCE(MAX(numero), 0) + 1 FROM hs_comp_resolucion").fetchone()[0])
     ahora = _ahora()
     conn.execute("""UPDATE hs_comp_resolucion SET estado = 'CONFIRMADA', numero = ?, confirmada_por = ?, confirmada_en = ?,
                                                   actualizada_en = ? WHERE id = ?""", (numero, usuario, ahora, ahora, rid))
@@ -552,20 +677,29 @@ def confirmar(conn, rid, usuario):
         conn.execute("""UPDATE hs_comp_linea SET estado = 'RESUELTA', aplicada = ?, motivo_no_aplica = ?, actualizado_en = ?
                          WHERE resolucion_id = ? AND empleado_clave = ? AND estado = 'EN_RESOLUCION'""",
                      (int(e["aplica"]), motivo, ahora, rid, e["empleado_clave"]))
+    t = detalle["totales"]
+    _asentar(conn, _resolucion(conn, rid), "CONFIRMADA", usuario,
+             f"{'Reconfirmada' if res['numero'] else 'Confirmada'}: {_n(t['jornadas_pagadas'], 'jornada')} a {_n(t['aplican'], 'empleado')} · "
+             f"arrastre {_fmt(t['saldo_arrastre_hs'])} h")
     return obtener(conn, rid, refrescar=False)
 
 
 def listar(conn):
     filas = [dict(r) for r in conn.execute("""
         SELECT r.*, COUNT(e.empleado_clave) AS empleados, COALESCE(SUM(e.aplica), 0) AS aplican,
-               COALESCE(SUM(e.jornadas_pagadas), 0) AS jornadas_pagadas, COALESCE(SUM(e.saldo_arrastre_hs), 0) AS saldo_arrastre_hs,
-               COALESCE(SUM(CASE WHEN e.aplica = 1 THEN e.horas_periodo_hs END), 0) AS horas_periodo_hs
+               COALESCE(SUM(CASE WHEN e.aplica = 1 THEN e.jornadas_pagadas END), 0) AS jornadas_pagadas,
+               COALESCE(SUM(CASE WHEN e.aplica = 1 THEN e.saldo_arrastre_hs END), 0) AS saldo_arrastre_hs,
+               COALESCE(SUM(CASE WHEN e.aplica = 1 THEN e.horas_periodo_hs END), 0) AS horas_periodo_hs,
+               (SELECT COUNT(*) FROM hs_comp_linea l WHERE l.resolucion_id = r.id) AS lineas,
+               (SELECT COALESCE(SUM(l.horas_compensables), 0) FROM hs_comp_linea l WHERE l.resolucion_id = r.id) AS lineas_hs
           FROM hs_comp_resolucion r LEFT JOIN hs_comp_resolucion_empleado e ON e.resolucion_id = r.id
          GROUP BY r.id
          ORDER BY CASE r.estado WHEN 'BORRADOR' THEN 0 ELSE 1 END, r.numero DESC, r.id DESC""")]
     for f in filas:
         f["saldo_arrastre_hs"] = _r2(f["saldo_arrastre_hs"])
         f["horas_periodo_hs"] = _r2(f["horas_periodo_hs"])
+        f["lineas_hs"] = _r2(f["lineas_hs"])
+        f["acciones"] = _acciones(conn, f)
     pend = conn.execute("""SELECT COUNT(*) AS n, COALESCE(SUM(horas_compensables), 0) AS h, MIN(fecha_fin) AS desde, MAX(fecha_fin) AS hasta
                              FROM hs_comp_linea WHERE estado = 'PENDIENTE'""").fetchone()
     desde, hasta = _periodo_sugerido(conn)
