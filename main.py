@@ -2930,9 +2930,15 @@ def sincronizar_gestion_operativa_asignado(conn, orden: dict, recursos_data: dic
 
     conn.execute("DELETE FROM gestion_operativa WHERE nro_orden = ?", (nro_orden,))
 
+    # Costo operativo de la fila = viático + parte de "otros gastos" (igual que al cerrar la OS), así una OS
+    # asignada todavía no cerrada no figura con costo 0 teniendo viáticos.
+    otros_gastos = float(recursos.get("otros_gastos") or 0)
+    prorrateo_otros = (otros_gastos / len(participantes)) if participantes else 0.0
+
     for persona in participantes:
         jornadas_raw = str(recursos.get("duracion_jornadas") or "").strip()
         jornadas = int(float(jornadas_raw)) if jornadas_raw else 0
+        viatico = float(persona.get("viatico") or 0)
         conn.execute(
             """
             INSERT INTO gestion_operativa (
@@ -2944,7 +2950,7 @@ def sincronizar_gestion_operativa_asignado(conn, orden: dict, recursos_data: dic
                 viatico, horas_totales, horas_normales, horas_compensables,
                 costo_total, fecha_cierre
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, NULL)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, NULL)
             """,
             (
                 nro_orden,
@@ -2964,12 +2970,13 @@ def sincronizar_gestion_operativa_asignado(conn, orden: dict, recursos_data: dic
                 persona.get("rol", ""),
                 str(recursos.get("vehiculo") or viaje.get("vehiculo") or ""),
                 persona.get("chofer", ""),
-                float(persona.get("viatico") or 0),
+                viatico,
+                round(viatico + prorrateo_otros, 2),
             ),
         )
 
 
-def sincronizar_gestion_operativa_cierre(conn, nro_orden: str, orden: dict, payload_data: dict):
+def sincronizar_gestion_operativa_cierre(conn, nro_orden: str, orden: dict, payload_data: dict, fecha_cierre: str = ""):
     nro = str(nro_orden or "").strip()
     if not nro:
         return
@@ -3008,7 +3015,8 @@ def sincronizar_gestion_operativa_cierre(conn, nro_orden: str, orden: dict, payl
     ).fetchall()
     personas = len(rows)
     prorrateo_otros = (otros_gastos / personas) if personas > 0 else 0.0
-    fecha_cierre = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    # La fecha en que se guardó el cierre, no "ahora": esta función corre en cada consulta (reconciliar).
+    fecha_cierre = str(fecha_cierre or "").strip() or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     jornadas_raw = str(solicitud.get("duracion_jornadas") or recursos.get("duracion_jornadas") or "").strip()
     jornadas = int(float(jornadas_raw)) if jornadas_raw else 0
@@ -3085,7 +3093,7 @@ def reconciliar_gestion_operativa_cerradas(conn):
         payload_data = cierre.get("datos", {}) if isinstance(cierre.get("datos", {}), dict) else {}
         if not payload_data:
             continue
-        sincronizar_gestion_operativa_cierre(conn, row["nro_orden"], orden, payload_data)
+        sincronizar_gestion_operativa_cierre(conn, row["nro_orden"], orden, payload_data, cierre.get("fecha_guardado"))
 
     for fila in conn.execute(
         "SELECT DISTINCT centro_costo, proyecto FROM gestion_operativa WHERE TRIM(COALESCE(centro_costo, '')) != ''"
@@ -11722,6 +11730,46 @@ def _formatear_fecha_corta(valor):
     return texto
 
 
+def _go_fecha_iso(valor) -> str:
+    """Fecha de gestion_operativa a 'yyyy-mm-dd' ('' si no se reconoce).
+
+    Las fechas del viaje vienen de formularios distintos: yyyy-mm-dd, yyyy-mm-ddTHH:MM, yyyy-mm-dd HH:MM:SS
+    y, en cargas viejas, dd/mm/yyyy o dd-mm-yyyy. Compararlas como texto da resultados erráticos.
+    """
+    texto = str(valor or "").strip()
+    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})", texto)
+    if m:
+        a, me, d = m.groups()
+    else:
+        m = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})", texto)
+        if not m:
+            return ""
+        d, me, a = m.groups()
+    try:
+        return datetime(int(a), int(me), int(d)).date().isoformat()
+    except ValueError:
+        return ""
+
+
+def _go_periodo_viaje(r) -> tuple:
+    """(inicio, fin) del viaje de una fila, en yyyy-mm-dd. Sin fecha de salida se usa la de la orden;
+    sin fecha de regreso, el viaje termina el día que sale."""
+    inicio = _go_fecha_iso(r.get("fecha_salida")) or _go_fecha_iso(r.get("fecha_orden"))
+    fin = _go_fecha_iso(r.get("fecha_regreso")) or inicio
+    if inicio and fin and fin < inicio:
+        inicio, fin = fin, inicio
+    return inicio, fin
+
+
+def _go_costo_operativo(r) -> float:
+    """Costo operativo de una fila = viático + su parte de "otros gastos" de la OS.
+
+    costo_total ya guarda esa suma (al asignar y al cerrar la OS). Filas ASIGNADO cargadas antes de que se
+    calculara al asignar tienen costo_total = 0: para ellas el costo es el viático.
+    """
+    return float(r.get("costo_total") or 0) or float(r.get("viatico") or 0)
+
+
 def _gestion_operativa_resumen_payload(
     conn,
     desde: str = "",
@@ -11733,12 +11781,6 @@ def _gestion_operativa_resumen_payload(
 ):
     where = []
     params = []
-    if desde:
-        where.append("date(substr(COALESCE(fecha_cierre, fecha_orden, ''), 1, 10)) >= date(?)")
-        params.append(desde)
-    if hasta:
-        where.append("date(substr(COALESCE(fecha_cierre, fecha_orden, ''), 1, 10)) <= date(?)")
-        params.append(hasta)
     if nro_orden:
         where.append("LOWER(TRIM(COALESCE(nro_orden, ''))) = ?")
         params.append(nro_orden.strip().lower())
@@ -11760,17 +11802,42 @@ def _gestion_operativa_resumen_payload(
     hs_compensables.sincronizar_lineas(conn)
     rows = [dict(r) for r in conn.execute(sql, tuple(params)).fetchall()]
 
+    # Período: el del VIAJE (fecha_salida .. fecha_regreso, lo que la tabla muestra como inicio/fin de OS),
+    # por solapamiento: entra toda OS que toque el rango, aunque empiece antes o termine después.
+    # Se filtra acá, una sola vez, y tabla, KPIs y gráficos salen de este mismo `rows`.
+    desde_iso = _go_fecha_iso(desde)
+    hasta_iso = _go_fecha_iso(hasta)
+    if desde and not desde_iso or hasta and not hasta_iso:
+        raise HTTPException(status_code=422, detail="Fecha no válida: use el formato aaaa-mm-dd.")
+    if desde_iso or hasta_iso:
+        filtradas = []
+        for r in rows:
+            inicio, fin = _go_periodo_viaje(r)
+            if not inicio:
+                continue
+            if hasta_iso and inicio > hasta_iso:
+                continue
+            if desde_iso and fin < desde_iso:
+                continue
+            filtradas.append(r)
+        rows = filtradas
+
+    for r in rows:
+        r["_costo_operativo"] = _go_costo_operativo(r)
+
+    # "Viaje ejecutado" = OS distinta (nro_orden) en estado CERRADO dentro de las filas filtradas.
+    # El KPI y el gráfico por proyecto salen de este mismo conjunto: el KPI es siempre la suma de las barras.
+    viajes_cerrados = {}
+    for r in rows:
+        nro = str(r.get("nro_orden") or "").strip()
+        if nro and str(r.get("estado_orden") or "").upper() == "CERRADO":
+            viajes_cerrados.setdefault(nro, str(r.get("proyecto") or "").strip() or "Sin proyecto")
+
     horas_hombre = round(sum(float(r.get("horas_totales") or 0) for r in rows), 2)
     horas_comp = round(sum(float(r.get("horas_compensables") or 0) for r in rows), 2)
-    costo_mes = round(sum(float(r.get("costo_total") or 0) for r in rows), 2)
+    costo_operativo = round(sum(r["_costo_operativo"] for r in rows), 2)
     jornadas_filtradas = round(sum(float(r.get("jornadas") or 0) for r in rows), 2)
-    viajes_ejecutados = len(
-        {
-            str(r.get("nro_orden") or "").strip()
-            for r in rows
-            if str(r.get("nro_orden") or "").strip() and str(r.get("estado_orden") or "").upper() == "CERRADO"
-        }
-    )
+    viajes_ejecutados = len(viajes_cerrados)
 
     tabla_map = {}
     for r in rows:
@@ -11830,32 +11897,32 @@ def _gestion_operativa_resumen_payload(
     hs_compensables.anotar_filas(conn, tabla)
     pendientes = [f for f in tabla if f["res_estado"] in ("PENDIENTE", "EN_RESOLUCION")]
 
+    def _ordenar(m):
+        return [{"label": k, "value": round(v, 2)} for k, v in sorted(m.items(), key=lambda it: it[1], reverse=True)]
+
     def _acumular_por(campo, valor):
         m = {}
         for r in rows:
             k = str(r.get(campo) or "").strip() or f"Sin {campo}"
             m[k] = m.get(k, 0.0) + float(r.get(valor) or 0)
-        return [{"label": k, "value": round(v, 2)} for k, v in sorted(m.items(), key=lambda it: it[1], reverse=True)]
+        return _ordenar(m)
 
     horas_proyecto = _acumular_por("proyecto", "horas_totales")
     horas_empleado = _acumular_por("nombre", "horas_totales")
-    costos_proyecto = _acumular_por("proyecto", "costo_total")
+    costos_proyecto = _acumular_por("proyecto", "_costo_operativo")
 
     viajes_proyecto_map = {}
-    for r in rows:
-        proyecto_lbl = str(r.get("proyecto") or "").strip() or "Sin proyecto"
-        nro = str(r.get("nro_orden") or "").strip()
-        if not nro:
-            continue
-        viajes_proyecto_map.setdefault(proyecto_lbl, set()).add(nro)
+    for proyecto_lbl in viajes_cerrados.values():
+        viajes_proyecto_map[proyecto_lbl] = viajes_proyecto_map.get(proyecto_lbl, 0) + 1
     viajes_proyecto = [
-        {"label": k, "value": len(v)} for k, v in sorted(viajes_proyecto_map.items(), key=lambda it: len(it[1]), reverse=True)
+        {"label": k, "value": v} for k, v in sorted(viajes_proyecto_map.items(), key=lambda it: it[1], reverse=True)
     ]
 
+    # Mes del viaje (fecha de salida), el mismo eje que el filtro de período.
     comp_mes_map = {}
     for r in rows:
-        fecha_base = str(r.get("fecha_cierre") or r.get("fecha_orden") or "")
-        mes = fecha_base[:7] if len(fecha_base) >= 7 else "Sin fecha"
+        inicio, _ = _go_periodo_viaje(r)
+        mes = inicio[:7] if inicio else "Sin fecha"
         comp_mes_map[mes] = comp_mes_map.get(mes, 0.0) + float(r.get("horas_compensables") or 0)
     compensables_mes = [
         {"label": k, "value": round(v, 2)} for k, v in sorted(comp_mes_map.items(), key=lambda it: it[0])
@@ -11863,10 +11930,10 @@ def _gestion_operativa_resumen_payload(
 
     return {
         "kpis": {
-            "horas_hombre_mes": horas_hombre,
-            "horas_compensables_mes": horas_comp,
+            "horas_hombre_filtrado": horas_hombre,
+            "horas_compensables_filtrado": horas_comp,
             "viajes_ejecutados": viajes_ejecutados,
-            "costo_operativo_mes": costo_mes,
+            "costo_operativo_filtrado": costo_operativo,
             "jornadas_filtradas": jornadas_filtradas,
             "horas_compensables_pendientes": round(sum(f["compensables"] for f in pendientes), 2),
             "lineas_pendientes": len(pendientes),
@@ -12261,7 +12328,7 @@ async def guardar_cierre_logistico(
             guardar_viaje_sql(conn, viaje_db)
             guardar_recursos_sql(conn, id_viaje, recursos_data)
 
-        sincronizar_gestion_operativa_cierre(conn, nro_orden, orden, payload_data)
+        sincronizar_gestion_operativa_cierre(conn, nro_orden, orden, payload_data, cierre["fecha_guardado"])
 
         conn.commit()
 

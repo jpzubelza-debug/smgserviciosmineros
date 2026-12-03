@@ -55,7 +55,7 @@
         <article class="card kpi"><span class="kpi-label">Horas compensables</span><span id="kpi-comp" class="kpi-value">—</span><span class="kpi-sub" data-periodo>&nbsp;</span></article>
         <article class="card kpi"><span class="kpi-label">Horas compensables pendientes</span><span id="kpi-comp-pend" class="kpi-value">—</span><span class="kpi-sub" id="kpi-comp-pend-sub">&nbsp;</span></article>
         <article class="card kpi"><span class="kpi-label">Viajes ejecutados</span><span id="kpi-viajes" class="kpi-value">—</span><span class="kpi-sub">Órdenes cerradas · <span data-periodo-txt></span></span></article>
-        <article class="card kpi"><span class="kpi-label">Costo operativo</span><span id="kpi-costo" class="kpi-value">—</span><span class="kpi-sub" data-periodo>&nbsp;</span></article>
+        <article class="card kpi"><span class="kpi-label">Costo operativo</span><span id="kpi-costo" class="kpi-value">—</span><span class="kpi-sub">Viáticos + otros gastos · <span data-periodo-txt></span></span></article>
         <article class="card kpi"><span class="kpi-label">Jornadas</span><span id="kpi-jornadas" class="kpi-value">—</span><span class="kpi-sub" data-periodo>&nbsp;</span></article>
       </section>
 
@@ -314,13 +314,13 @@ function descargar(tipo) {
 // =====================================================================================================
 function renderKpis(k) {
   const viajes = Number(k.viajes_ejecutados || 0), jornadas = Number(k.jornadas_filtradas || 0);
-  $("#kpi-hh").textContent = `${n2(k.horas_hombre_mes)} h`;
-  $("#kpi-comp").textContent = `${n2(k.horas_compensables_mes)} h`;
+  $("#kpi-hh").textContent = `${n2(k.horas_hombre_filtrado)} h`;
+  $("#kpi-comp").textContent = `${n2(k.horas_compensables_filtrado)} h`;
   const lp = Number(k.lineas_pendientes || 0);
   $("#kpi-comp-pend").textContent = `${n2(k.horas_compensables_pendientes)} h`;
   $("#kpi-comp-pend-sub").textContent = lp ? `${plural(lp, "línea", "líneas")} de OS sin resolver` : "Nada pendiente de resolver";
   $("#kpi-viajes").textContent = plural(viajes, "viaje", "viajes");
-  $("#kpi-costo").textContent = pesos(k.costo_operativo_mes);
+  $("#kpi-costo").textContent = pesos(k.costo_operativo_filtrado);
   $("#kpi-jornadas").textContent = `${n2(jornadas)} ${jornadas === 1 ? "jornada" : "jornadas"}`;
   const p = textoPeriodo();
   $$("[data-periodo]").forEach((el) => { el.textContent = p.charAt(0).toUpperCase() + p.slice(1); });
