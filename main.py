@@ -54,6 +54,7 @@ PRINT_VIAJE_PATH = os.path.join(BASE_DIR, "print_viaje.html")
 PRINT_ORDEN_SALIDA_PATH = os.path.join(BASE_DIR, "print_orden_salida.html")
 ORDENES_VIEW_PATH = os.path.join(BASE_DIR, "ordenes_view.html")
 GESTION_OPERATIVA_PATH = os.path.join(BASE_DIR, "gestion_operativa.html")
+HS_RESOLUCIONES_PATH = os.path.join(BASE_DIR, "hs_resoluciones.html")  # Gestión operativa › Resoluciones de horas compensables
 ALMACEN_V2_PATH = os.path.join(BASE_DIR, "almacen_v2.html")
 FLEETCARE_PATH = os.path.join(BASE_DIR, "fleetcare.html")
 MANTENIMIENTO_PATH = os.path.join(BASE_DIR, "mantenimiento.html")  # reemplaza a FleetCare
@@ -2422,6 +2423,7 @@ def init_sqlite():
                 migrar_facturacion(conn)
                 migrar_actas_medicion(conn)
                 migrar_personal_funciones(conn)
+                migrar_hs_compensables(conn)
                 migrar_tarja(conn)
                 migrar_vehiculos_activo(conn)
                 migrar_mantenimiento(conn)
@@ -2536,12 +2538,20 @@ def obtener_personal_data():
         ).fetchall()
         habilitaciones = obtener_habilitaciones_por_legajo(conn)
         funciones = personal_funciones.por_legajo(conn)
+        try:
+            hs_comp_personal = {str(r["legajo"]): dict(r) for r in conn.execute(
+                "SELECT legajo, aplica_hs_comp_override, saldo_comp_inicial_hs FROM personal")}
+        except sqlite3.OperationalError:   # columnas todavía no migradas
+            hs_comp_personal = {}
     personal = [dict(r) for r in rows]
     for persona in personal:
         persona["habilitaciones"] = habilitaciones.get(str(persona["legajo"]), {})
         # Funciones / roles (puede tener varios): lista [{id, nombre}] y texto "Chofer, Pala Cargadora" (None = sin rol).
         persona["funciones"] = funciones.get(str(persona["legajo"]), [])
         persona["funcion"] = personal_funciones.texto(persona["funciones"])
+        extra = hs_comp_personal.get(str(persona["legajo"]), {})
+        persona["aplica_hs_comp_override"] = extra.get("aplica_hs_comp_override")
+        persona["saldo_comp_inicial_hs"] = extra.get("saldo_comp_inicial_hs")
     return personal
 
 
@@ -2787,7 +2797,7 @@ async def guardar_adjunto_logistico(upload: UploadFile | None, nro_orden: str, n
     return nombre_archivo
 
 
-def _calcular_horas_control(control_data: dict):
+def _calcular_horas_control(control_data: dict, jornada_compensable_hs: float = 10.0):
     def _to_minutes(hhmm: str):
         texto = str(hhmm or "").strip()
         if ":" not in texto:
@@ -2825,7 +2835,7 @@ def _calcular_horas_control(control_data: dict):
             tramo += 24 * 60
         horas_dia = tramo / 60.0
         normales_dia = min(horas_dia, jornada_normal_hs)
-        # Las compensables se miden contra 10 hs objetivo: puede dar positivo o negativo (horas a devolver).
+        # Las compensables se miden contra la jornada base (configurable, 10 h): puede dar positivo o negativo.
         compensables_dia = horas_dia - jornada_compensable_hs
         total_horas += horas_dia
         total_normales += normales_dia
@@ -2973,7 +2983,7 @@ def sincronizar_gestion_operativa_cierre(conn, nro_orden: str, orden: dict, payl
     # Reconstituye la nómina final para no arrastrar participantes tentativos del ASIGNADO.
     sincronizar_gestion_operativa_asignado(conn, orden_data, recursos)
 
-    horas_totales, horas_normales, horas_compensables = _calcular_horas_control(control)
+    horas_totales, horas_normales, horas_compensables = _calcular_horas_control(control, hs_compensables.jornada_base(conn))
 
     acomp_viaticos = asignacion.get("acompanantes_con_viatico", recursos.get("acompanantes_con_viatico", []))
     if not isinstance(acomp_viaticos, list):
@@ -3093,6 +3103,8 @@ from actas_medicion import migrar as migrar_actas_medicion  # noqa: E402  (tabla
 from tarja import migrar as migrar_tarja  # noqa: E402  (tablas tarja_*; ver tarja.py)
 import personal_funciones  # noqa: E402  (catálogo Función / Rol del personal)
 from personal_funciones import migrar as migrar_personal_funciones  # noqa: E402
+import hs_compensables  # noqa: E402  (líneas y resoluciones de horas compensables; ver hs_compensables.py)
+from hs_compensables import migrar as migrar_hs_compensables  # noqa: E402
 from mantenimiento import migrar as migrar_mantenimiento  # noqa: E402  (tablas mt_*; ver mantenimiento.py)
 
 init_sqlite()
@@ -11499,6 +11511,89 @@ def obtener_ordenes():
     return obtener_ordenes_data()
 
 
+# -------- GESTIÓN OPERATIVA › Resoluciones de horas compensables (ver hs_compensables.py) --------
+@app.get("/gestion_operativa/resoluciones", response_class=HTMLResponse)
+def hs_resoluciones_view(request: Request):
+    try:
+        _requiere_panel(request, "logistica", "gestion_operativa")
+    except HTTPException:
+        return RedirectResponse("/", status_code=302)
+    return _leer_html(HS_RESOLUCIONES_PATH)
+
+
+def _hs_comp_ejecutar(operacion, escritura=True, sincronizar=False):
+    try:
+        with get_sqlite_connection() as conn:
+            if sincronizar:   # cierres nuevos o corregidos entran al borrador
+                reconciliar_gestion_operativa_cerradas(conn)
+                hs_compensables.sincronizar_lineas(conn)
+            resultado = operacion(conn)
+            conn.commit()
+            return resultado
+    except hs_compensables.HsCompError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.mensaje)
+
+
+# Acción del panel Gestión operativa que se habilita por usuario desde Administración: crear, confirmar y descartar
+# resoluciones. Sin ella, las resoluciones se ven en modo lectura.
+HS_COMP_ACCION = "resolver_hs_compensables"
+
+
+def _requiere_resolver_hs_comp(request: Request):
+    return _requiere_accion(request, "logistica", "gestion_operativa", HS_COMP_ACCION)
+
+
+@app.get("/gestion_operativa/hs-comp/resoluciones")
+def hs_comp_listar(request: Request):
+    _requiere_panel(request, "logistica", "gestion_operativa")
+    return _hs_comp_ejecutar(hs_compensables.listar, sincronizar=True)
+
+
+@app.post("/gestion_operativa/hs-comp/resoluciones")
+async def hs_comp_crear(request: Request):
+    perfil = _requiere_resolver_hs_comp(request)
+    datos = await request.json()
+    return _hs_comp_ejecutar(lambda conn: hs_compensables.crear_borrador(conn, datos or {}, perfil.get("usuario")), sincronizar=True)
+
+
+@app.get("/gestion_operativa/hs-comp/resoluciones/{rid}")
+def hs_comp_obtener(request: Request, rid: int):
+    _requiere_panel(request, "logistica", "gestion_operativa")
+    return _hs_comp_ejecutar(lambda conn: hs_compensables.obtener(conn, rid), sincronizar=True)
+
+
+@app.put("/gestion_operativa/hs-comp/resoluciones/{rid}")
+async def hs_comp_actualizar(request: Request, rid: int):
+    perfil = _requiere_resolver_hs_comp(request)
+    datos = await request.json()
+    return _hs_comp_ejecutar(lambda conn: hs_compensables.actualizar_borrador(conn, rid, datos or {}, perfil.get("usuario")))
+
+
+@app.post("/gestion_operativa/hs-comp/resoluciones/{rid}/confirmar")
+def hs_comp_confirmar(request: Request, rid: int):
+    perfil = _requiere_resolver_hs_comp(request)
+    return _hs_comp_ejecutar(lambda conn: hs_compensables.confirmar(conn, rid, perfil.get("usuario")), sincronizar=True)
+
+
+@app.delete("/gestion_operativa/hs-comp/resoluciones/{rid}")
+def hs_comp_descartar(request: Request, rid: int):
+    _requiere_resolver_hs_comp(request)
+    return _hs_comp_ejecutar(lambda conn: hs_compensables.descartar_borrador(conn, rid))
+
+
+@app.get("/gestion_operativa/hs-comp/config")
+def hs_comp_config(request: Request):
+    _requiere_panel(request, "logistica", "gestion_operativa")
+    return _hs_comp_ejecutar(hs_compensables.config_con_historial, escritura=False)
+
+
+@app.put("/gestion_operativa/hs-comp/config")
+async def hs_comp_config_guardar(request: Request):
+    perfil = _requiere_panel_por_tipo(request, "logistica", "gestion_operativa", ("ADMINISTRADOR",))
+    datos = await request.json()
+    return _hs_comp_ejecutar(lambda conn: hs_compensables.guardar_config(conn, datos or {}, perfil.get("usuario")))
+
+
 @app.get("/gestion_operativa/filtros")
 def gestion_operativa_filtros():
     with get_sqlite_connection() as conn:
@@ -11624,6 +11719,7 @@ def _gestion_operativa_resumen_payload(
         sql += " WHERE " + " AND ".join(where)
 
     reconciliar_gestion_operativa_cerradas(conn)
+    hs_compensables.sincronizar_lineas(conn)
     rows = [dict(r) for r in conn.execute(sql, tuple(params)).fetchall()]
 
     horas_hombre = round(sum(float(r.get("horas_totales") or 0) for r in rows), 2)
@@ -11653,6 +11749,7 @@ def _gestion_operativa_resumen_payload(
             tabla_map[key] = {
                 "nro_orden": key[0],
                 "empleado": key[1],
+                "legajo": str(r.get("legajo") or "").strip(),
                 "rol": key[2],
                 "proyecto": key[3],
                 "centro_costo": key[4],
@@ -11677,6 +11774,7 @@ def _gestion_operativa_resumen_payload(
             {
                 "nro_orden": item["nro_orden"],
                 "empleado": item["empleado"],
+                "legajo": item["legajo"],
                 "rol": item["rol"],
                 "proyecto": item["proyecto"],
                 "centro_costo": item["centro_costo"],
@@ -11691,6 +11789,8 @@ def _gestion_operativa_resumen_payload(
             }
         )
     tabla.sort(key=lambda x: (x["nro_orden"], x["hh"], x["compensables"]), reverse=True)
+    hs_compensables.anotar_filas(conn, tabla)
+    pendientes = [f for f in tabla if f["res_estado"] in ("PENDIENTE", "EN_RESOLUCION")]
 
     def _acumular_por(campo, valor):
         m = {}
@@ -11730,6 +11830,8 @@ def _gestion_operativa_resumen_payload(
             "viajes_ejecutados": viajes_ejecutados,
             "costo_operativo_mes": costo_mes,
             "jornadas_filtradas": jornadas_filtradas,
+            "horas_compensables_pendientes": round(sum(f["compensables"] for f in pendientes), 2),
+            "lineas_pendientes": len(pendientes),
         },
         "tabla": tabla,
         "graficos": {
@@ -12351,6 +12453,12 @@ def _buscar_legajo_duplicado(conn, legajo, excluir_legajo=None):
 
 # Tablas/columnas que referencian personal.legajo y deben actualizarse al corregir un legajo.
 _TABLAS_REFERENCIAN_LEGAJO = [
+    ("hs_comp_linea", "legajo"),
+    ("hs_comp_linea", "empleado_clave"),
+    ("hs_comp_resolucion_empleado", "legajo"),
+    ("hs_comp_resolucion_empleado", "empleado_clave"),
+    ("hs_comp_ajuste", "legajo"),
+    ("hs_comp_ajuste", "empleado_clave"),
     ("remitos_ingreso", "responsable_legajo"),
     ("remitos_entrega", "entrega_legajo"),
     ("remitos_entrega", "recibe_legajo"),
@@ -12401,6 +12509,7 @@ def crear_personal(data: dict, request: Request):
             funciones_ids = personal_funciones.validar_ids(conn, data.pop("funciones", None))
         except personal_funciones.FuncionError as exc:
             raise HTTPException(status_code=exc.status, detail=exc.mensaje)
+        hs_comp = {k: data.pop(k) for k in ("aplica_hs_comp_override", "saldo_comp_inicial_hs") if k in data}
 
         conn.execute(
             """
@@ -12426,9 +12535,26 @@ def crear_personal(data: dict, request: Request):
             ),
         )
         personal_funciones.asignar(conn, legajo, funciones_ids, _usuario_o_none(request))
+        _guardar_hs_comp_personal(conn, legajo, hs_comp)
         conn.commit()
 
     return {"mensaje": "Empleado agregado"}
+
+
+def _guardar_hs_comp_personal(conn, legajo, data):
+    """Horas compensables del legajo: marca manual (None = regla Mecánico, True / False) y saldo inicial en horas.
+    Solo se tocan si vienen en data; no se guardan en raw_json."""
+    if "aplica_hs_comp_override" in data:
+        valor = data.pop("aplica_hs_comp_override")
+        valor = None if valor in (None, "", "regla") else int(valor in (True, 1, "1", "si", "SI", "true"))
+        conn.execute("UPDATE personal SET aplica_hs_comp_override = ? WHERE legajo = ?", (valor, str(legajo)))
+    if "saldo_comp_inicial_hs" in data:
+        valor = data.pop("saldo_comp_inicial_hs")
+        try:
+            valor = None if valor in (None, "") else round(float(str(valor).replace(",", ".")), 2)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Saldo inicial de horas compensables: ingresá un número.")
+        conn.execute("UPDATE personal SET saldo_comp_inicial_hs = ? WHERE legajo = ?", (valor, str(legajo)))
 
 
 @app.put("/personal/{legajo}")
@@ -12454,6 +12580,7 @@ def actualizar_personal(legajo: str, data: dict, request: Request):
             personal_funciones.asignar(conn, legajo, funciones_ids, _usuario_o_none(request))
         base_data.pop("funcion_id", None)
         base_data.pop("funciones", None)
+        _guardar_hs_comp_personal(conn, legajo, data)
         base_data.update(data)
 
         conn.execute(

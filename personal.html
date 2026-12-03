@@ -219,6 +219,20 @@
         <div class="grid2" id="funciones-drawer" role="group" aria-label="Funciones / roles"></div>
       </fieldset>
       <fieldset>
+        <legend>Horas compensables</legend>
+        <p class="help" id="hs-comp-ayuda" style="margin-bottom:var(--s3)">Por regla aplican quienes tienen la función «Mecánico». La marca manual la reemplaza en todas las resoluciones.</p>
+        <div class="grid2">
+          <label class="field">Aplica horas compensables
+            <select id="hs-comp-override" class="select">
+              <option value="">Según la regla (función Mecánico)</option>
+              <option value="1">Aplica siempre</option>
+              <option value="0">No aplica nunca</option>
+            </select></label>
+          <label class="field">Saldo inicial (h)<input id="hs-comp-saldo" class="input mono" type="number" step="0.01" placeholder="0,00"
+            title="Saldo arrastrado de las liquidaciones hechas a mano. Lo toma la primera resolución del sistema."></label>
+        </div>
+      </fieldset>
+      <fieldset>
         <legend>Habilitaciones</legend>
         <p class="help" id="habs-ayuda" style="margin-bottom:var(--s3)">Una fecha de vencimiento por sitio. Se guardan con «Guardar cambios».</p>
         <div class="grid2" id="habs-drawer"></div>
@@ -800,6 +814,8 @@ function abrirDrawerEmpleado(legajo, enfocarSitio) {
   $("#fecha_nacimiento").value = String(p.fecha_nacimiento || "").slice(0, 10);
   $("#activo").value = esActivo(p) ? "ACTIVO" : "INACTIVO";
   pintarFuncionesDrawer(p);
+  $("#hs-comp-override").value = hsCompOverride(p);
+  $("#hs-comp-saldo").value = hsCompSaldo(p);
   $("#cuil-error").hidden = true;
   const iss = S.issues.get(String(p.legajo));
   $("#fe-issues").hidden = !iss;
@@ -818,6 +834,8 @@ function abrirDrawerNuevo() {
   $("#legajo").readOnly = false;
   $("#activo").value = "ACTIVO";
   pintarFuncionesDrawer(null);
+  $("#hs-comp-override").value = "";
+  $("#hs-comp-saldo").value = "";
   $("#cuil-error").hidden = true;
   $("#fe-issues").hidden = true;
   $("#habs-ayuda").textContent = "Opcional: podés cargar los vencimientos ahora o después, desde la ficha del empleado.";
@@ -831,8 +849,13 @@ function leerForm() {
   const d = {};
   CAMPOS.forEach((k) => { d[k] = $(`#${k}`).value.trim(); });
   d.funciones = $$("#funciones-drawer input:checked").map((i) => Number(i.value)).sort((a, b) => a - b);
+  d.aplica_hs_comp_override = $("#hs-comp-override").value;
+  d.saldo_comp_inicial_hs = $("#hs-comp-saldo").value.trim();
   return d;
 }
+// Horas compensables de la ficha: marca manual ("" = regla, "1", "0") y saldo inicial (texto, "" = sin saldo)
+const hsCompOverride = (p) => (p && p.aplica_hs_comp_override != null ? String(Number(p.aplica_hs_comp_override)) : "");
+const hsCompSaldo = (p) => (p && p.saldo_comp_inicial_hs != null ? String(p.saldo_comp_inicial_hs) : "");
 
 // Casillas Funciones / roles: las activas, más las que ya tiene el empleado aunque estén desactivadas.
 const idsFunciones = (p) => ((p && p.funciones) || []).map((f) => Number(f.id)).sort((a, b) => a - b);
@@ -862,7 +885,8 @@ async function guardarEmpleado() {
   } else {
     const o = drawerModo.original;
     const cambio = ["nombre", "cuil", "fecha_nacimiento", "activo"].some((k) => d[k] !== (k === "activo" ? (esActivo(o) ? "ACTIVO" : "INACTIVO") : String(o[k] ?? "").trim().slice(0, k === "fecha_nacimiento" ? 10 : undefined)))
-      || d.funciones.join(",") !== idsFunciones(o).join(",");
+      || d.funciones.join(",") !== idsFunciones(o).join(",")
+      || d.aplica_hs_comp_override !== hsCompOverride(o) || Number(d.saldo_comp_inicial_hs || 0) !== Number(hsCompSaldo(o) || 0);
     if (!cambio && !habs.length) { cerrarDrawer(); toast("Sin cambios para guardar", "info"); return; }
     if (cambio) await pedirJson(`/personal/${encodeURIComponent(drawerModo.legajo)}`, { method: "PUT", body: JSON.stringify(d) });
   }

@@ -27,6 +27,10 @@
           <h1>Gestión operativa</h1>
           <p class="page-sub">Indicadores desde Órdenes de salida y cierre logístico</p>
         </div>
+        <div class="head-actions">
+          <a class="btn btn-sm" href="/gestion_operativa/resoluciones"><svg class="i i-sm"><use href="#i-clipboard-check"/></svg>Resoluciones</a>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-resolver" hidden title="Abre el borrador de resolución de horas compensables con el período Desde / Hasta de los filtros"><svg class="i i-sm"><use href="#i-check"/></svg>Resolver período</button>
+        </div>
       </div>
 
       <!-- ============================== Filtros (consultan al servidor) ============================== -->
@@ -46,9 +50,10 @@
       </section>
 
       <!-- ============================== KPIs ============================== -->
-      <section class="kpis" aria-label="Indicadores">
+      <section class="kpis kpis-tight" aria-label="Indicadores">
         <article class="card kpi"><span class="kpi-label">Horas hombre</span><span id="kpi-hh" class="kpi-value">—</span><span class="kpi-sub" data-periodo>&nbsp;</span></article>
         <article class="card kpi"><span class="kpi-label">Horas compensables</span><span id="kpi-comp" class="kpi-value">—</span><span class="kpi-sub" data-periodo>&nbsp;</span></article>
+        <article class="card kpi"><span class="kpi-label">Horas compensables pendientes</span><span id="kpi-comp-pend" class="kpi-value">—</span><span class="kpi-sub" id="kpi-comp-pend-sub">&nbsp;</span></article>
         <article class="card kpi"><span class="kpi-label">Viajes ejecutados</span><span id="kpi-viajes" class="kpi-value">—</span><span class="kpi-sub">Órdenes cerradas · <span data-periodo-txt></span></span></article>
         <article class="card kpi"><span class="kpi-label">Costo operativo</span><span id="kpi-costo" class="kpi-value">—</span><span class="kpi-sub" data-periodo>&nbsp;</span></article>
         <article class="card kpi"><span class="kpi-label">Jornadas</span><span id="kpi-jornadas" class="kpi-value">—</span><span class="kpi-sub" data-periodo>&nbsp;</span></article>
@@ -86,6 +91,11 @@
           <select class="chip-select" id="c-rol" data-chip="rol" aria-label="Rol"></select>
           <select class="chip-select" id="c-proyecto" data-chip="proyecto" aria-label="Proyecto"></select>
           <select class="chip-select" id="c-destino" data-chip="destino" aria-label="Destino"></select>
+          <select class="chip-select on" id="c-resolucion" aria-label="Resolución de horas compensables" title="Estado de las horas compensables: pendientes de resolver o ya resueltas">
+            <option value="pendientes">Resolución: pendientes</option>
+            <option value="resueltas">Resolución: resueltas</option>
+            <option value="todas">Resolución: todas (incluye OS sin cerrar)</option>
+          </select>
           <button type="button" class="btn btn-ghost btn-sm" id="btn-limpiar-tabla" hidden>Limpiar</button>
           <span class="spacer"></span>
           <div class="seg" role="group" aria-label="Agrupar" id="vistas">
@@ -156,6 +166,8 @@ const S = {
   centros: new Map(),        // id → nombre del centro de costos
   q: "",
   chips: { rol: "", proyecto: "", destino: "" },
+  resolucion: "pendientes",  // pendientes (PENDIENTE / EN_RESOLUCION) · resueltas (RESUELTA / PREVIA) · todas
+  editor: false,             // tiene la acción «Resolver horas compensables» (Administración)
   vista: prefs.get("go.vista", "orden"),
   sort: { k: "nro_orden", dir: -1 },
   page: 1,
@@ -179,6 +191,7 @@ const COLS = {
     { k: "hh", l: "HH", w: 100, t: "num", total: true },
     { k: "compensables", l: "Compensables", w: 124, t: "num", total: true },
     { k: "viaticos", l: "Viáticos", w: 136, t: "money", total: true },
+    { k: "res_numero", l: "Resolución", w: 132, t: "res" },
   ],
   empleado: [
     { k: "empleado", l: "Empleado", w: 240, t: "persona", sticky: true, flex: true },
@@ -303,6 +316,9 @@ function renderKpis(k) {
   const viajes = Number(k.viajes_ejecutados || 0), jornadas = Number(k.jornadas_filtradas || 0);
   $("#kpi-hh").textContent = `${n2(k.horas_hombre_mes)} h`;
   $("#kpi-comp").textContent = `${n2(k.horas_compensables_mes)} h`;
+  const lp = Number(k.lineas_pendientes || 0);
+  $("#kpi-comp-pend").textContent = `${n2(k.horas_compensables_pendientes)} h`;
+  $("#kpi-comp-pend-sub").textContent = lp ? `${plural(lp, "línea", "líneas")} de OS sin resolver` : "Nada pendiente de resolver";
   $("#kpi-viajes").textContent = plural(viajes, "viaje", "viajes");
   $("#kpi-costo").textContent = pesos(k.costo_operativo_mes);
   $("#kpi-jornadas").textContent = `${n2(jornadas)} ${jornadas === 1 ? "jornada" : "jornadas"}`;
@@ -373,7 +389,9 @@ function poblarChips() {
 
 function filasFiltradas() {
   const q = fold(S.q.trim());
+  const RES = { pendientes: ["PENDIENTE", "EN_RESOLUCION"], resueltas: ["RESUELTA", "PREVIA"] }[S.resolucion];
   return S.filas.filter((r) => {
+    if (RES && !RES.includes(r.res_estado)) return false;
     for (const k of Object.keys(CHIPS)) if (S.chips[k] && String(r[k] || "").trim() !== S.chips[k]) return false;
     if (q && ![r.nro_orden, r.empleado, r.destino].some((v) => fold(v).includes(q))) return false;
     return true;
@@ -444,9 +462,35 @@ function celda(r, c) {
       return `<td class="mono right" title="${escapeHtml(raw.split(" / ").map(ccTitulo).join("\n"))}">${raw ? escapeHtml(raw) : vacio}</td>`;
     case "num": case "money": case "int":
       return celdaNum(r[c.k], c.t);
+    case "res":
+      return `<td>${celdaResolucion(r)}</td>`;
     default:
       return `<td class="${c.sticky ? "sticky-col" : ""}" title="${escapeHtml(raw)}"><span class="trunc">${raw ? escapeHtml(raw) : vacio}</span></td>`;
   }
+}
+
+const fechaHoy = () => new Date().toLocaleDateString("en-CA");
+function celdaResolucion(r) {
+  switch (r.res_estado) {
+    case "RESUELTA":
+      return `<a class="chip ${r.aplicada ? "chip-ok" : "chip-muted"}" href="/gestion_operativa/resoluciones#/${r.res_id}" data-no-fila
+        title="${r.aplicada ? "Aplicada" : "No aplicada"} en la Resolución N.º ${r.res_numero}">N.º ${r.res_numero}${r.aplicada ? "" : " · no aplica"}</a>`;
+    case "EN_RESOLUCION":
+      return `<a class="chip chip-warn" href="/gestion_operativa/resoluciones#/${r.res_id}" data-no-fila title="Tomada por el borrador de resolución">En borrador</a>`;
+    case "PREVIA":
+      return '<span class="chip chip-muted" title="Terminó antes del arranque del sistema: se liquidó a mano">Previa</span>';
+    case "PENDIENTE":
+      return `<span class="muted" title="Pendiente de resolver">—</span>${r.sin_horas ? ' <span class="chip chip-warn" title="OS cerrada sin horas de cierre cargadas">Sin horas</span>' : ""}`;
+    default:
+      return '<span class="muted" title="La OS todavía no se cerró">Sin cerrar</span>';
+  }
+}
+
+function resolverPeriodo() {
+  const q = new URLSearchParams({ resolver: "1" });
+  if ($("#f-desde").value) q.set("desde", $("#f-desde").value);
+  q.set("hasta", $("#f-hasta").value || fechaHoy());
+  location.href = `/gestion_operativa/resoluciones?${q}`;
 }
 
 function claveFila(r) {
@@ -477,16 +521,18 @@ function renderTabla() {
 
   const { base, filas } = datosVista(), total = filas.length;
   const nOrdenes = new Set(base.map((r) => r.nro_orden).filter(Boolean)).size;
-  $("#tabla-sub").textContent = `${plural(nOrdenes, "orden", "órdenes")} · período ${textoPeriodo()}`;
+  const RES_TXT = { pendientes: " · horas pendientes de resolver", resueltas: " · horas ya resueltas", todas: "" };
+  $("#tabla-sub").textContent = `${plural(nOrdenes, "orden", "órdenes")} · período ${textoPeriodo()}${RES_TXT[S.resolucion]}`;
   const paginas = Math.max(1, Math.ceil(total / S.pageSize));
   S.page = Math.min(Math.max(1, S.page), paginas);
   const desde = (S.page - 1) * S.pageSize;
   const pagina = filas.slice(desde, desde + S.pageSize);
-  const hayFiltrosTabla = !!(S.q.trim() || Object.values(S.chips).some(Boolean));
+  const hayFiltrosTabla = !!(S.q.trim() || Object.values(S.chips).some(Boolean) || S.resolucion !== "pendientes");
+  const soloResolucion = S.resolucion === "pendientes" && !S.q.trim() && !Object.values(S.chips).some(Boolean);
 
   body.innerHTML = pagina.length
     ? pagina.map((r) => `<tr ${claveFila(r)} tabindex="0">${cols.map((c) => celda(r, c)).join("")}</tr>`).join("")
-    : `<tr><td class="empty" colspan="${cols.length}"><b>${S.filas.length && hayFiltrosTabla ? "No hay órdenes que coincidan" : "Sin órdenes en el período seleccionado"}</b>
+    : `<tr><td class="empty" colspan="${cols.length}"><b>${S.filas.length && soloResolucion ? "No hay horas compensables pendientes de resolver" : S.filas.length && hayFiltrosTabla ? "No hay órdenes que coincidan" : "Sin órdenes en el período seleccionado"}</b>
         Probá con otro período o <button type="button" class="btn-link" data-limpiar>limpiá los filtros</button>.</td></tr>`;
 
   foot.innerHTML = total ? `<tr>${cols.map((c, i) => {
@@ -526,6 +572,8 @@ function buscar(valor, origen) {
 
 function limpiarTabla() {
   S.q = "";
+  S.resolucion = "pendientes";
+  $("#c-resolucion").value = "pendientes";
   Object.keys(S.chips).forEach((k) => { S.chips[k] = ""; });
   $("#buscar-tabla").value = "";
   poblarChips();
@@ -561,10 +609,10 @@ function abrirOrden(nro) {
     </div></fieldset>
     <fieldset><legend>Personal (${filas.length})</legend>
       <div class="card">
-        <table class="tbl tbl-edit" style="width:100%"><colgroup><col style="width:44%"><col style="width:20%"><col style="width:18%"><col style="width:18%"></colgroup>
-          <thead><tr><th>Empleado</th><th>Rol</th><th class="right">HH</th><th class="right">Viáticos</th></tr></thead>
+        <table class="tbl tbl-edit" style="width:100%"><colgroup><col style="width:34%"><col style="width:18%"><col style="width:14%"><col style="width:16%"><col style="width:18%"></colgroup>
+          <thead><tr><th>Empleado</th><th>Rol</th><th class="right">HH</th><th class="right">Viáticos</th><th>Resolución</th></tr></thead>
           <tbody>${filas.map((r) => `<tr><td title="${escapeHtml(titulo(r.empleado))}"><span class="trunc">${escapeHtml(titulo(r.empleado))}</span></td>
-            <td><span class="chip">${escapeHtml(titulo(r.rol) || "—")}</span></td>${celdaNum(r.hh, "num")}${celdaNum(r.viaticos, "money")}</tr>`).join("")}</tbody>
+            <td><span class="chip">${escapeHtml(titulo(r.rol) || "—")}</span></td>${celdaNum(r.hh, "num")}${celdaNum(r.viaticos, "money")}<td>${celdaResolucion(r)}</td></tr>`).join("")}</tbody>
         </table>
       </div>
     </fieldset>
@@ -599,6 +647,8 @@ function enlazar() {
     renderTabla();
   }));
   $("#btn-limpiar-tabla").addEventListener("click", limpiarTabla);
+  $("#c-resolucion").addEventListener("change", (e) => { S.resolucion = e.target.value; S.page = 1; renderTabla(); });
+  $("#btn-resolver").addEventListener("click", resolverPeriodo);
   $$("#vistas [data-vista]").forEach((b) => b.addEventListener("click", () => cambiarVista(b.dataset.vista)));
 
   $("#btn-columnas").addEventListener("click", (e) => { pintarPopColumnas(); abrirMenu($("#pop-columnas"), e.currentTarget); });
@@ -628,6 +678,7 @@ function enlazar() {
     if (S.vista === "proyecto") { S.chips.proyecto = tr.dataset.grupo; poblarChips(); cambiarVista("orden"); }
   };
   $("#lista-body").addEventListener("click", (e) => {
+    if (e.target.closest("[data-no-fila]")) return;   // link a la resolución
     if (e.target.closest("[data-limpiar]")) { limpiarTabla(); limpiarPeriodo(); return; }
     const tr = e.target.closest("tr[data-os], tr[data-grupo]");
     if (tr) activarFila(tr);
@@ -652,6 +703,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   if (![25, 50, 100].includes(S.pageSize)) S.pageSize = 25;
   enlazar();
   renderTabla();
+  SMG.usuario.then((me) => {
+    S.editor = !!me && (!!me.es_desarrollador
+      || (((me.acciones || {}).logistica || {}).gestion_operativa || []).includes("resolver_hs_compensables"));
+    $("#btn-resolver").hidden = !S.editor;
+  });
   await cargarFiltros();
   await cargarDatos();
 });

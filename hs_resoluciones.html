@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="google" content="notranslate">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Resoluciones de horas compensables · SMG</title>
+  <link rel="icon" href="/Imagenes/smg-icono-192.png">
+  <link rel="stylesheet" href="/ui/app.css">
+  <script src="/ui/shell.js"></script>
+  <style>
+    /* Solo de esta página: el resto viene de /ui/app.css */
+    #emp-tabla tbody tr.no-aplica > td { color: var(--text-faint); }
+    #emp-tabla tbody tr.detalle > td { background: var(--surface-2); padding: var(--s2) var(--s4) var(--s3); }
+    #emp-tabla tbody tr.detalle .tbl { background: transparent; }
+    #emp-tabla td.motivo { white-space: normal; }
+    .expandir { display: inline-flex; align-items: center; gap: 4px; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; padding: 0; text-align: left; }
+    .expandir .i { transition: transform .12s; }
+    .expandir[aria-expanded="true"] .i { transform: rotate(90deg); }
+    .cabecera-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--s3) var(--s4); }
+    .cabecera-grid .obs { grid-column: 1 / -1; }
+  </style>
+</head>
+
+<body data-titulo="Resoluciones de horas compensables">
+<div class="app">
+  <aside class="sidebar" id="sidebar" aria-label="Navegación principal"></aside>
+  <div class="main">
+    <header class="topbar" id="topbar"></header>
+
+    <main class="content" id="contenido">
+      <!-- ============================== Listado ============================== -->
+      <section id="vista-lista" hidden>
+        <div class="page-head">
+          <div>
+            <a class="back-link" href="/gestion_operativa"><svg class="i i-sm"><use href="#i-left"/></svg>Gestión operativa</a>
+            <h1>Resoluciones de horas compensables</h1>
+            <p class="page-sub">Qué horas compensables se pagan en cada período, a quién y por qué</p>
+          </div>
+          <div class="head-actions">
+            <button type="button" class="btn btn-sm" id="btn-parametros" hidden><svg class="i i-sm"><use href="#i-settings"/></svg>Parámetros</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-nueva" hidden><svg class="i i-sm"><use href="#i-plus"/></svg>Resolver período</button>
+          </div>
+        </div>
+        <section class="kpis" aria-label="Indicadores">
+          <article class="card kpi"><span class="kpi-label">Horas compensables pendientes</span><span id="kpi-pend" class="kpi-value">—</span><span class="kpi-sub" id="kpi-pend-sub">&nbsp;</span></article>
+          <article class="card kpi"><span class="kpi-label">Divisor de jornada</span><span id="kpi-divisor" class="kpi-value">—</span><span class="kpi-sub">Horas compensables por jornada pagada</span></article>
+          <article class="card kpi"><span class="kpi-label">Jornada base</span><span id="kpi-base" class="kpi-value">—</span><span class="kpi-sub">Lo que pasa de esto por día es compensable</span></article>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">Resoluciones</h2><span class="help" id="lista-sub">&nbsp;</span></div>
+          <div class="table-wrap">
+            <table class="tbl" id="lista">
+              <thead><tr><th>N.º</th><th>Período</th><th>Estado</th><th class="right">Empleados</th><th class="right">Jornadas pagadas</th><th class="right">Horas arrastradas</th><th>Confirmada</th></tr></thead>
+              <tbody id="lista-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- ============================== Detalle ============================== -->
+      <section id="vista-detalle" hidden>
+        <div class="page-head">
+          <div>
+            <a class="back-link" href="#"><svg class="i i-sm"><use href="#i-left"/></svg>Resoluciones</a>
+            <h1 id="det-titulo">Resolución</h1>
+            <p class="page-sub" id="det-sub"></p>
+          </div>
+        </div>
+        <div id="det-callouts"></div>
+
+        <section class="card" aria-labelledby="cab-titulo">
+          <div class="card-head"><h2 class="card-title" id="cab-titulo">Cabecera</h2><span class="help" id="cab-help"></span></div>
+          <div class="card-body">
+            <form class="cabecera-grid" id="form-cab" novalidate autocomplete="off">
+              <label class="field">Desde<input id="cab-desde" class="input mono" type="date"></label>
+              <label class="field">Hasta<input id="cab-hasta" class="input mono" type="date"></label>
+              <label class="field">Divisor de jornada (h)<input id="cab-divisor" class="input mono" type="number" min="1" max="24" step="0.5"></label>
+              <label class="field">Jornada base (h)<input id="cab-base" class="input mono" type="number" readonly title="Se toma de los parámetros al crear la resolución"></label>
+              <label class="field obs">Observaciones<textarea id="cab-obs" class="textarea" rows="2"></textarea></label>
+            </form>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="emp-titulo">
+          <div class="card-head"><h2 class="card-title" id="emp-titulo">Por empleado</h2><span class="help" id="emp-help"></span></div>
+          <div class="table-wrap">
+            <table class="tbl" id="emp-tabla">
+              <colgroup><col style="width:60px"><col style="width:230px"><col style="width:150px"><col style="width:84px"><col style="width:100px">
+                <col style="width:78px"><col style="width:84px"><col style="width:82px"><col style="width:82px"><col style="width:190px"></colgroup>
+              <thead><tr>
+                <th style="width:48px" title="Aplica">Aplica</th><th>Empleado</th><th>Función</th>
+                <th class="right">Saldo ant.</th><th class="right">Horas período</th><th class="right">Ajustes</th>
+                <th class="right">Total</th><th class="right">Jornadas</th><th class="right">Arrastra</th><th>Motivo</th>
+              </tr></thead>
+              <tbody id="emp-body"></tbody>
+              <tfoot id="emp-foot"></tfoot>
+            </table>
+          </div>
+        </section>
+
+        <div class="action-bar" id="det-acciones" hidden>
+          <span class="help" id="det-guardado">Los cambios del borrador se guardan solos.</span>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-descartar"><svg class="i i-sm"><use href="#i-trash"/></svg>Descartar borrador</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-confirmar"><svg class="i i-sm"><use href="#i-check"/></svg>Confirmar resolución</button>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- ============================== Parámetros ============================== -->
+<div class="modal" id="modal-param" hidden>
+  <div class="modal-panel sm" role="dialog" aria-modal="true" aria-labelledby="param-title">
+    <div class="modal-head"><h2 id="param-title">Parámetros de horas compensables</h2><span class="spacer"></span>
+      <button type="button" class="btn btn-ghost btn-icon" data-cerrar-param aria-label="Cerrar"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div class="modal-body">
+      <form class="form" id="form-param" novalidate>
+        <div class="grid2">
+          <label class="field">Jornada base (h)<input id="p-base" class="input mono" type="number" min="1" max="24" step="0.5"></label>
+          <label class="field">Divisor de jornada (h)<input id="p-divisor" class="input mono" type="number" min="1" max="24" step="0.5"></label>
+        </div>
+        <p class="help">La jornada base se usa al cerrar cada OS (horas del día − jornada base). El divisor se copia en cada resolución nueva; las confirmadas conservan el suyo.</p>
+      </form>
+      <h3 class="sec-title" style="margin-top:var(--s4)">Historial de cambios</h3>
+      <div id="param-historial"></div>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn" data-cerrar-param>Cancelar</button><button type="button" class="btn btn-primary" id="param-guardar">Guardar</button></div>
+  </div>
+</div>
+
+<script>
+const { $, $$, fmtNum, fmtDia, icon, escapeHtml, pedirJson, toast, confirmar, pedirTexto } = SMG;
+const API = "/gestion_operativa/hs-comp";
+const S = { me: null, editor: false, admin: false, lista: null, det: null, abiertos: new Set() };
+
+const n2 = (v) => fmtNum(v, 2);
+const horas = (v) => `${n2(v)} h`;
+const titulo = (s) => String(s || "").trim().toLowerCase().replace(/(^|[\s.\-/(])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+const periodo = (r) => `${fmtDia(r.periodo_desde)} – ${fmtDia(r.periodo_hasta)}`;
+const ESTADO = { BORRADOR: ["Borrador", "chip-warn"], CONFIRMADA: ["Confirmada", "chip-ok"], ANULADA: ["Anulada", "chip-muted"] };
+const chipEstado = (e) => { const [t, c] = ESTADO[e] || [e, "chip-muted"]; return `<span class="chip ${c}">${t}</span>`; };
+const nombreRes = (r) => (r.numero ? `Resolución N.º ${r.numero}` : "Borrador de resolución");
+const ORIGEN = { REGLA_MECANICO: "Regla Mecánico", MARCA_MANUAL: "Marca manual en el legajo", AJUSTE_EN_RESOLUCION: "Decidido en esta resolución" };
+
+// =====================================================================================================
+// Ruteo: #  → listado · #/ID → detalle
+// =====================================================================================================
+function ruta() {
+  const m = location.hash.match(/^#\/(\d+)/);
+  return m ? Number(m[1]) : null;
+}
+async function mostrar() {
+  const id = ruta();
+  $("#vista-lista").hidden = id !== null;
+  $("#vista-detalle").hidden = id === null;
+  if (id === null) { SMG.navegacion([]); await cargarLista(); }
+  else await cargarDetalle(id);
+}
+
+// =====================================================================================================
+// Listado
+// =====================================================================================================
+async function cargarLista() {
+  $("#lista-body").innerHTML = `<tr><td colspan="7"><span class="skel" style="width:60%"></span></td></tr>`;
+  try { S.lista = await pedirJson(`${API}/resoluciones`); }
+  catch (e) { toast(`No se pudieron cargar las resoluciones: ${e.message}`, "error"); return; }
+  const { resoluciones, config, pendientes } = S.lista;
+  $("#kpi-pend").textContent = horas(pendientes.horas);
+  $("#kpi-pend-sub").textContent = pendientes.lineas
+    ? `${fmtNum(pendientes.lineas)} ${pendientes.lineas === 1 ? "línea" : "líneas"} de OS · ${fmtDia(pendientes.desde)} a ${fmtDia(pendientes.hasta)}`
+    : "No hay líneas pendientes";
+  $("#kpi-divisor").textContent = horas(config.divisor_jornada);
+  $("#kpi-base").textContent = horas(config.jornada_base_hs);
+  const borrador = resoluciones.find((r) => r.estado === "BORRADOR");
+  $("#btn-nueva").hidden = !S.editor;
+  $("#btn-nueva").lastChild.textContent = borrador ? "Abrir borrador" : "Resolver período";
+  $("#btn-parametros").hidden = !S.admin;
+  $("#lista-sub").textContent = `${fmtNum(resoluciones.filter((r) => r.estado === "CONFIRMADA").length)} confirmadas · arranque ${fmtDia(config.arranque_hasta)} (lo anterior se liquidó a mano)`;
+  $("#lista-body").innerHTML = resoluciones.length ? resoluciones.map((r) => `<tr data-id="${r.id}" tabindex="0" style="cursor:pointer">
+      <td class="mono"><span class="codigo">${r.numero ? `N.º ${r.numero}` : "—"}</span></td>
+      <td class="mono">${escapeHtml(periodo(r))}</td>
+      <td>${chipEstado(r.estado)}</td>
+      <td class="num right">${fmtNum(r.aplican)} <span class="muted">/ ${fmtNum(r.empleados)}</span></td>
+      <td class="num right">${fmtNum(r.jornadas_pagadas)}</td>
+      <td class="num right">${n2(r.saldo_arrastre_hs)}</td>
+      <td>${r.confirmada_en ? `${escapeHtml(fmtDia(r.confirmada_en))} · ${escapeHtml(r.confirmada_por || "")}` : '<span class="muted">—</span>'}</td></tr>`).join("")
+    : `<tr><td class="empty" colspan="7"><b>Todavía no hay resoluciones</b>${S.editor ? "Usá «Resolver período» para liquidar las horas pendientes." : ""}</td></tr>`;
+}
+
+async function nuevaResolucion(desde = "", hasta = "") {
+  try {
+    const r = await pedirJson(`${API}/resoluciones`, { method: "POST", body: JSON.stringify({ desde, hasta }) });
+    if (r.existente) toast("Ya había un borrador abierto: se abrió ese. Cambiá el período en la cabecera si hace falta.", "info");
+    location.hash = `#/${r.id}`;
+  } catch (e) { toast(e.message, "error"); }
+}
+
+// =====================================================================================================
+// Detalle
+// =====================================================================================================
+async function cargarDetalle(id) {
+  try { S.det = await pedirJson(`${API}/resoluciones/${id}`); }
+  catch (e) { toast(e.message, "error"); location.hash = ""; return; }
+  pintarDetalle();
+}
+
+function pintarDetalle() {
+  const { resolucion: r, empleados, totales, bloqueos, avisos } = S.det;
+  const borrador = r.estado === "BORRADOR", editable = borrador && S.editor;
+  SMG.navegacion([nombreRes(r)]);
+  document.title = `${nombreRes(r)} · SMG`;
+  $("#det-titulo").innerHTML = `${escapeHtml(nombreRes(r))} ${chipEstado(r.estado)}`;
+  $("#det-sub").textContent = `Período ${periodo(r)}` + (r.confirmada_en ? ` · confirmada el ${fmtDia(r.confirmada_en)} por ${r.confirmada_por || "—"}` : ` · creada por ${r.creada_por || "—"}`);
+
+  const call = (cls, ico, t, items) => `<div class="callout ${cls}">${icon(ico)}<div><b>${t}</b><ul>${items.map((x) => `<li>${escapeHtml(x)}</li>`).join("")}</ul></div></div>`;
+  $("#det-callouts").innerHTML = (borrador && bloqueos.length ? call("bad", "ban", "Falta resolver antes de confirmar", bloqueos) : "")
+    + (borrador && avisos.length ? call("warn", "alert", "Para revisar", avisos) : "");
+
+  $("#cab-desde").value = r.periodo_desde; $("#cab-hasta").value = r.periodo_hasta;
+  $("#cab-divisor").value = r.divisor_jornada; $("#cab-base").value = r.jornada_base_hs;
+  $("#cab-obs").value = r.observaciones || "";
+  ["#cab-desde", "#cab-hasta", "#cab-divisor", "#cab-obs"].forEach((s) => { $(s).disabled = !editable; });
+  $("#cab-help").textContent = borrador
+    ? "Entran todas las líneas pendientes con fin de OS hasta «Hasta», también las de cierres cargados tarde."
+    : "Confirmada: los números quedan congelados.";
+
+  const aplican = empleados.filter((e) => e.aplica).length;
+  $("#emp-help").textContent = `${fmtNum(aplican)} de ${fmtNum(empleados.length)} aplican · ${fmtNum(totales.lineas)} ${totales.lineas === 1 ? "línea" : "líneas"} de OS`;
+  $("#emp-body").innerHTML = empleados.length ? empleados.map((e) => filaEmpleado(e, editable)).join("")
+    : '<tr><td class="empty" colspan="10"><b>Sin horas en el período</b>No hay líneas pendientes con fin de OS hasta la fecha «Hasta».</td></tr>';
+  $("#emp-foot").innerHTML = empleados.length ? `<tr><td></td><td>Totales</td><td></td>
+      <td class="num right">${n2(totales.saldo_anterior_hs)}</td><td class="num right">${n2(totales.horas_periodo_hs)}</td><td class="num right">0,00</td>
+      <td class="num right">${n2(totales.total_hs)}</td><td class="num right"><b>${fmtNum(totales.jornadas_pagadas)}</b></td>
+      <td class="num right">${n2(totales.saldo_arrastre_hs)}</td><td></td></tr>` : "";
+
+  $("#det-acciones").hidden = !editable;
+  $("#btn-confirmar").disabled = bloqueos.length > 0;
+  $("#btn-confirmar").title = bloqueos.length ? bloqueos.join("\n") : "";
+}
+
+function filaEmpleado(e, editable) {
+  const clave = escapeHtml(e.empleado_clave), abierto = S.abiertos.has(e.empleado_clave);
+  const cel = (v, fuerte) => { const t = n2(v); return `<td class="num right">${Number(v) === 0 ? `<span class="muted">${t}</span>` : fuerte ? `<b>${t}</b>` : t}</td>`; };
+  const marcas = [
+    e.activo === 0 ? '<span class="chip chip-muted">Inactivo</span>' : "",
+    e.legajo ? "" : '<span class="chip chip-warn" title="El nombre de la OS no coincide con ningún legajo de Personal">Sin legajo</span>',
+    e.lineas_sin_horas ? `<span class="chip chip-warn" title="OS cerradas sin horas de cierre cargadas">${e.lineas_sin_horas} sin horas</span>` : "",
+  ].join(" ");
+  let motivo;
+  if (e.origen_decision === "AJUSTE_EN_RESOLUCION") {
+    motivo = e.motivo ? escapeHtml(e.motivo) : '<span class="chip chip-bad">Falta el motivo</span>';
+    if (editable) motivo = `<button type="button" class="btn-link" data-motivo="${clave}" title="Editar motivo">${motivo}</button>`;
+  } else motivo = `<span class="muted">${e.origen_decision === "MARCA_MANUAL" ? "Marca manual" : e.aplica ? "" : "Sin función Mecánico"}</span>`;
+  const fila = `<tr class="${e.aplica ? "" : "no-aplica"}" data-emp="${clave}">
+    <td><input type="checkbox" data-aplica="${clave}" ${e.aplica ? "checked" : ""} ${editable ? "" : "disabled"} aria-label="Aplica ${escapeHtml(titulo(e.nombre))}" title="${escapeHtml(ORIGEN[e.origen_decision] || "")}"></td>
+    <td><button type="button" class="expandir" data-expandir="${clave}" aria-expanded="${abierto}" ${e.detalle.length ? "" : "disabled"}>${icon("right", "i-sm")}<span>${escapeHtml(titulo(e.nombre))}</span></button> ${marcas}</td>
+    <td title="${escapeHtml(e.funciones || "")}"><span class="trunc">${e.funciones ? escapeHtml(e.funciones) : '<span class="muted">Sin función</span>'}</span></td>
+    ${cel(e.saldo_anterior_hs)}${cel(e.horas_periodo_hs)}${cel(e.ajustes_hs)}${cel(e.total_hs)}
+    <td class="num right">${e.jornadas_pagadas ? `<b>${fmtNum(e.jornadas_pagadas)}</b>` : '<span class="muted">0</span>'}</td>
+    ${cel(e.saldo_arrastre_hs)}
+    <td class="motivo">${motivo}</td></tr>`;
+  if (!abierto) return fila;
+  return fila + `<tr class="detalle"><td></td><td colspan="9"><table class="tbl" style="width:100%">
+      <thead><tr><th>N.º OS</th><th>Inicio</th><th>Fin</th><th>Rol</th><th>Proyecto</th><th class="right">Jornadas</th><th class="right">HH</th><th class="right">Compensables</th></tr></thead>
+      <tbody>${e.detalle.map((l) => `<tr>
+        <td class="mono"><a class="codigo" href="/ordenes_view" title="Ver en Órdenes de salida">${escapeHtml(l.nro_orden)}</a></td>
+        <td class="mono">${escapeHtml(fmtDia(l.fecha_inicio))}</td><td class="mono">${escapeHtml(fmtDia(l.fecha_fin))}</td>
+        <td>${escapeHtml(titulo(l.rol_viaje))}</td><td><span class="trunc">${escapeHtml(l.proyecto || "—")}</span></td>
+        <td class="num right">${n2(l.jornadas)}</td><td class="num right">${l.sin_horas ? '<span class="chip chip-warn">Sin horas</span>' : n2(l.hh)}</td>
+        <td class="num right">${n2(l.horas_compensables)}</td></tr>`).join("")}</tbody></table></td></tr>`;
+}
+
+async function guardar(cambios) {
+  const id = S.det.resolucion.id;
+  $("#det-guardado").textContent = "Guardando…";
+  try {
+    S.det = await pedirJson(`${API}/resoluciones/${id}`, { method: "PUT", body: JSON.stringify(cambios) });
+    $("#det-guardado").textContent = "Guardado. Los cambios del borrador se guardan solos.";
+  } catch (e) {
+    toast(e.message, "error");
+    $("#det-guardado").textContent = "No se pudo guardar.";
+  }
+  pintarDetalle();
+}
+
+async function cambiarAplica(clave, aplica) {
+  const e = S.det.empleados.find((x) => x.empleado_clave === clave);
+  if (!e) return;
+  let motivo = null;
+  if (aplica !== e.aplica_regla) {
+    const porque = !e.legajo ? "Como no está en Personal, no aplica"
+      : e.origen_regla === "MARCA_MANUAL" ? `Por la marca manual del legajo ${e.aplica_regla ? "aplica" : "no aplica"}`
+        : `Por la regla (función Mecánico) ${e.aplica_regla ? "aplica" : "no aplica"}`;
+    motivo = await pedirTexto(aplica ? `¿Por qué aplica ${titulo(e.nombre)}?` : `¿Por qué no aplica ${titulo(e.nombre)}?`,
+      `${porque}. Cambiarlo a mano exige un motivo, que queda registrado en la resolución.`,
+      { etiqueta: "Motivo", ok: aplica ? "Marcar que aplica" : "Marcar que no aplica", multilinea: true, requerido: true });
+    if (motivo === null) { pintarDetalle(); return; }
+  }
+  await guardar({ decisiones: [{ empleado_clave: clave, aplica, motivo }] });
+}
+
+async function editarMotivo(clave) {
+  const e = S.det.empleados.find((x) => x.empleado_clave === clave);
+  if (!e) return;
+  const motivo = await pedirTexto(`Motivo · ${titulo(e.nombre)}`, "Por qué se apartó de la regla en esta resolución.",
+    { valor: e.motivo || "", etiqueta: "Motivo", ok: "Guardar", multilinea: true, requerido: true });
+  if (motivo === null) return;
+  await guardar({ decisiones: [{ empleado_clave: clave, aplica: e.aplica, motivo }] });
+}
+
+async function confirmarResolucion() {
+  const { totales, avisos } = S.det;
+  const txt = `Se pagan ${fmtNum(totales.jornadas_pagadas)} jornadas a ${fmtNum(totales.aplican)} empleados y se arrastran ${n2(totales.saldo_arrastre_hs)} h. `
+    + `La resolución recibe su número y las ${fmtNum(totales.lineas)} líneas de OS quedan bloqueadas.`
+    + (avisos.length ? ` Hay ${avisos.length} ${avisos.length === 1 ? "aviso" : "avisos"} para revisar arriba.` : "");
+  if (!await confirmar("¿Confirmar la resolución?", txt, { ok: "Confirmar resolución" })) return;
+  try {
+    S.det = await pedirJson(`${API}/resoluciones/${S.det.resolucion.id}/confirmar`, { method: "POST" });
+    toast(`${nombreRes(S.det.resolucion)} confirmada`);
+    pintarDetalle();
+  } catch (e) { toast(e.message, "error"); await cargarDetalle(S.det.resolucion.id); }
+}
+
+async function descartar() {
+  if (!await confirmar("¿Descartar el borrador?", "Las líneas vuelven a Pendiente y se pierden las decisiones tomadas a mano en este borrador.", { ok: "Descartar", peligro: true })) return;
+  try {
+    await pedirJson(`${API}/resoluciones/${S.det.resolucion.id}`, { method: "DELETE" });
+    toast("Borrador descartado");
+    location.hash = "";
+  } catch (e) { toast(e.message, "error"); }
+}
+
+// =====================================================================================================
+// Parámetros (solo administrador)
+// =====================================================================================================
+async function abrirParametros() {
+  try {
+    const c = await pedirJson(`${API}/config`);
+    $("#p-base").value = c.jornada_base_hs; $("#p-divisor").value = c.divisor_jornada;
+    const ETQ = { jornada_base_hs: "Jornada base", divisor_jornada: "Divisor" };
+    $("#param-historial").innerHTML = c.historial.length ? `<table class="tbl" style="width:100%"><thead><tr><th>Fecha</th><th>Parámetro</th><th class="right">Antes</th><th class="right">Ahora</th><th>Usuario</th></tr></thead><tbody>${
+      c.historial.map((h) => `<tr><td class="mono">${escapeHtml(fmtDia(h.fecha))}</td><td>${ETQ[h.clave] || escapeHtml(h.clave)}</td><td class="num right">${escapeHtml(h.valor_anterior)}</td><td class="num right">${escapeHtml(h.valor_nuevo)}</td><td>${escapeHtml(h.usuario || "")}</td></tr>`).join("")}</tbody></table>`
+      : '<p class="help">Sin cambios desde la puesta en marcha.</p>';
+    $("#modal-param").hidden = false;
+    $("#p-base").focus();
+  } catch (e) { toast(e.message, "error"); }
+}
+async function guardarParametros() {
+  try {
+    await pedirJson(`${API}/config`, { method: "PUT", body: JSON.stringify({ jornada_base_hs: $("#p-base").value, divisor_jornada: $("#p-divisor").value }) });
+    $("#modal-param").hidden = true;
+    toast("Parámetros guardados");
+    await cargarLista();
+  } catch (e) { toast(e.message, "error"); }
+}
+
+// =====================================================================================================
+// Eventos
+// =====================================================================================================
+function enlazar() {
+  window.addEventListener("hashchange", mostrar);
+  $("#btn-nueva").addEventListener("click", () => {
+    const b = S.lista && S.lista.resoluciones.find((r) => r.estado === "BORRADOR");
+    if (b) location.hash = `#/${b.id}`; else nuevaResolucion();
+  });
+  $("#btn-parametros").addEventListener("click", abrirParametros);
+  $("#param-guardar").addEventListener("click", guardarParametros);
+  $("#modal-param").addEventListener("click", (e) => { if (e.target.closest("[data-cerrar-param]") || e.target === e.currentTarget) $("#modal-param").hidden = true; });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !SMG.hayDialogoAbierto() && !$("#modal-param").hidden) $("#modal-param").hidden = true; });
+
+  const irA = (tr) => { if (tr && tr.dataset.id) location.hash = `#/${tr.dataset.id}`; };
+  $("#lista-body").addEventListener("click", (e) => irA(e.target.closest("tr[data-id]")));
+  $("#lista-body").addEventListener("keydown", (e) => { if (e.key === "Enter") irA(e.target.closest("tr[data-id]")); });
+
+  $("#cab-desde").addEventListener("change", (e) => { if (e.target.value) guardar({ desde: e.target.value }); });
+  $("#cab-hasta").addEventListener("change", (e) => { if (e.target.value) guardar({ hasta: e.target.value }); });
+  $("#cab-divisor").addEventListener("change", (e) => { if (Number(e.target.value) > 0) guardar({ divisor_jornada: e.target.value }); });
+  $("#cab-obs").addEventListener("change", (e) => guardar({ observaciones: e.target.value }));
+
+  $("#emp-body").addEventListener("change", (e) => {
+    const cb = e.target.closest("[data-aplica]");
+    if (cb) cambiarAplica(cb.dataset.aplica, cb.checked);
+  });
+  $("#emp-body").addEventListener("click", (e) => {
+    const ex = e.target.closest("[data-expandir]");
+    if (ex) {
+      const k = ex.dataset.expandir;
+      if (S.abiertos.has(k)) S.abiertos.delete(k); else S.abiertos.add(k);
+      pintarDetalle();
+      return;
+    }
+    const m = e.target.closest("[data-motivo]");
+    if (m) editarMotivo(m.dataset.motivo);
+  });
+  $("#btn-confirmar").addEventListener("click", confirmarResolucion);
+  $("#btn-descartar").addEventListener("click", descartar);
+}
+
+document.addEventListener("DOMContentLoaded", async () => {
+  enlazar();
+  S.me = await SMG.usuario;
+  const tipo = String((S.me && S.me.tipo_usuario) || "").toUpperCase();
+  S.admin = !!S.me && (tipo === "ADMINISTRADOR");
+  // Resolver (crear, confirmar, descartar) se habilita por usuario en Administración › Gestión operativa
+  S.editor = !!S.me && (!!S.me.es_desarrollador
+    || (((S.me.acciones || {}).logistica || {}).gestion_operativa || []).includes("resolver_hs_compensables"));
+  // Desde Gestión operativa › «Resolver período»: ?desde=…&hasta=… abre (o crea) el borrador con ese período
+  const q = new URLSearchParams(location.search);
+  if (q.has("resolver") && S.editor) {
+    history.replaceState(null, "", location.pathname);
+    await nuevaResolucion(q.get("desde") || "", q.get("hasta") || "");
+    if (ruta() !== null) return;   // el hashchange carga el detalle
+  }
+  await mostrar();
+});
+</script>
+</body>
+</html>
