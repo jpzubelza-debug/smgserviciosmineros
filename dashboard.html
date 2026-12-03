@@ -197,6 +197,10 @@ Chart.defaults.animation = {
   duration: 1100,
   easing: "easeOutCubic"
 };
+// Los rellenos son CanvasGradient: Chart.js no sabe interpolarlos y, si un gráfico se
+// destruye en plena animación, el animador lanza "this._fn is not a function" y corta el
+// bucle rAF compartido (todos los canvas quedan en blanco). Sin animación de colores.
+Chart.defaults.animations.colors = false;
 SMG.configurarChart();
 const COLOR_TXT = SMG.css("--text-muted"), COLOR_GRID = SMG.css("--border");
 Chart.defaults.plugins.legend.labels.usePointStyle = true;
@@ -321,11 +325,15 @@ function contarPorCampo(arr, key) {
 }
 
 function destruirGraficos() {
-  [chartEstados, chartFlota, chartDestinos, chartOrdenesFecha, chartVehProyecto, chartVehHabSI, chartPerSI, chartPerNO].forEach(ch => {
-    if (ch) {
-      ch.destroy();
-    }
-  });
+  // Chart.getChart(id) también captura instancias huérfanas que quedaron colgadas del canvas.
+  ["chartEstados", "chartFlota", "chartDestinos", "chartOrdenesFecha",
+   "chartVehProyecto", "chartVehHabSI", "chartPerSI", "chartPerNO"]
+    .forEach(id => Chart.getChart(id)?.destroy());
+  [chartEstados, chartFlota, chartDestinos, chartOrdenesFecha, chartVehProyecto, chartVehHabSI, chartPerSI, chartPerNO]
+    .forEach(ch => { if (ch && ch.canvas) ch.destroy(); });
+
+  chartEstados = chartFlota = chartDestinos = chartOrdenesFecha = null;
+  chartVehProyecto = chartVehHabSI = chartPerSI = chartPerNO = null;
 }
 
 function detenerAutoTransicion() {
