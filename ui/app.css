@@ -944,3 +944,6 @@ button.kpi:hover { border-color: var(--border-strong); }
 .dot-linea .bar { margin-top: 6px; }
 .dot-grupo { margin: var(--s4) 0 var(--s1); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-faint); }
 .dot-cant { width: 88px; text-align: center; }
+/* Control de dotación: operadores de cada función, uno por fila (dotacion.js listaNombres) */
+#tjd-panel .dot-nombres { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
+#tjd-panel .dot-nombre { line-height: 1.35; }

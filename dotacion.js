@@ -284,6 +284,13 @@
     const t = d.totales;
     $('tjd-sub').textContent = `${d.centro.id} - ${d.centro.nombre} · ${fCorta(d.fecha)}`;
     const nombres = (l) => (l.personas || []).map((p) => p.nombre).join(' · ');
+    /* Operadores de una función (Faltantes / Cubiertas): uno por fila. Con uno solo queda la línea de siempre. */
+    const listaNombres = (l) => {
+      const ps = l.personas || [];
+      if (!ps.length) return '';
+      if (ps.length === 1) return `<div class="help muted">${e(ps[0].nombre)}</div>`;
+      return `<div class="help muted dot-nombres">${ps.map((p) => `<div class="dot-nombre">${e(p.nombre)}</div>`).join('')}</div>`;
+    };
     if (!d.configurada) {
       $('tjd-chips').innerHTML = t.asignado ? `<span class="chip chip-muted">${plural(t.asignado, 'persona', 'personas')} en obra</span>` : '';
       $('tjd-body').innerHTML = `<div class="empty-state">${ic('users')}<b>Sin dotación configurada</b>
@@ -306,7 +313,7 @@
         <div class="dot-linea-top"><span>${e(l.funcion)}${l.activo ? '' : ' <span class="chip chip-warn">Dada de baja</span>'}</span>
           <span class="num muted"><b style="color:var(--text)">${l.asignado}</b> / ${l.requerido}</span></div>
         <div class="bar ${est}"><span style="width:${pct}%"></span></div>${nota}
-        ${l.personas.length ? `<div class="help muted">${e(nombres(l))}</div>` : ''}</div>`;
+        ${listaNombres(l)}</div>`;
     };
     const grupo = (titulo, arr, fn = linea) => (arr.length ? `<div class="dot-grupo">${titulo}</div>${arr.map(fn).join('')}` : '');
     const lineaFuera = (l) => `<div class="dot-linea" data-dot-funcion="${l.funcion_id}">
