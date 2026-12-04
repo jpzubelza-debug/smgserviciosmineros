@@ -278,6 +278,93 @@ class DotacionTests(unittest.TestCase):
             t._ok(self.c.put(f"{t.API}/rol", json={"legajo": "D904", "fecha": FI, "funcion_id": None}))
         self.assertEqual(errores, [])
 
+    # ------------------------------------------------------------------ 5. combo agrupado y assets versionados
+    def test_13_con_dotacion_igual_que_configurada(self):
+        self._configurar()
+        centros = t._ok(self.c.get(f"{t.API}/opciones"))["centros_costos"]
+        self.assertTrue(all(isinstance(c["con_dotacion"], bool) for c in centros))
+        con = {c["id"] for c in centros if c["con_dotacion"]}
+        self.assertIn(CC, con)
+        self.assertNotIn(CC_VACIO, con)
+        for cc in con | {CC_VACIO}:
+            self.assertEqual(self._control(cc)["configurada"], cc in con, f"CC {cc}")
+
+    def test_14_assets_versionados_y_cache(self):
+        r = self.c.get("/operaciones")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers.get("cache-control"), "no-cache", "el HTML no se cachea")
+        html = r.text
+        for asset in ("/ui/app.css", "/ui/shell.js", "/operaciones/tarja.js", "/operaciones/dotacion.js"):
+            self.assertIn(f'"{asset}?v={t.main.ASSETS_V}"', html, asset)
+        self.assertNotRegex(html, r'(?:src|href)="/(?:ui/[^"?]+|operaciones/[\w-]+\.js)"', "ningún asset propio sin versión")
+        # Local (sin RENDER_GIT_COMMIT) = "dev": revalida siempre. Con un commit real, caché larga solo con ?v=.
+        self.assertEqual(t.main.ASSETS_V, "dev")
+        self.assertEqual(self.c.get("/ui/app.css?v=dev").headers.get("cache-control"), "no-cache")
+        original = t.main.ASSETS_V
+        t.main.ASSETS_V = "abc12345"
+        try:
+            self.assertIn("immutable", self.c.get("/ui/app.css?v=abc12345").headers.get("cache-control"))
+            self.assertEqual(self.c.get("/ui/app.css").headers.get("cache-control"), "no-cache")
+        finally:
+            t.main.ASSETS_V = original
+
+    @unittest.skipIf(sync_playwright is None, "Playwright no instalado")
+    def test_15_pantalla_combo_agrupado_y_foto_en_columnas(self):
+        self._configurar()
+        base = f"http://127.0.0.1:{t.PUERTO}"
+        with sync_playwright() as p:
+            nav = p.chromium.launch()
+            ctx = nav.new_context(viewport={"width": 1400, "height": 900})
+            ctx.request.post(f"{base}/login", form={"username": "contingencia_test", "password": "clave-contingencia-test"}, max_redirects=0)
+            pag = ctx.new_page()
+            errores = []
+            pag.on("pageerror", lambda ex: errores.append(str(ex)))
+            pag.goto(f"{base}/operaciones#tarja/movimientos")
+            pag.wait_for_selector("#tjm-desde")
+            # Control de dotación sin centro elegido en la tarja: grupos y cae en uno configurado.
+            pag.click("#tjd-abrir")
+            pag.wait_for_selector("#tjd-panel.open")
+            grupos = pag.eval_on_selector_all("#tjd-cc optgroup", "gs => gs.map(g => g.label)")
+            self.assertEqual(grupos, ["Con dotación configurada", "Sin configurar"])
+            con = pag.eval_on_selector_all("#tjd-cc optgroup:first-child option", "os => os.map(o => o.value)")
+            self.assertIn(str(CC), con)
+            self.assertIn(pag.input_value("#tjd-cc"), con)
+            pag.wait_for_function("() => !document.querySelector('#tjd-body').textContent.includes('Calculando')")
+            self.assertNotIn("Sin dotación configurada", pag.text_content("#tjd-body"))
+            pag.keyboard.press("Escape")
+            pag.wait_for_selector("#tjd-panel:not(.open)", state="attached")
+            # Foto del turno: 4 columnas alineadas (rol en selector o en texto), una línea por fila; cierres.
+            pag.fill("#tjm-desde", F.strftime("%d/%m/%y"))
+            pag.press("#tjm-desde", "Enter")
+            pag.select_option("#tjm-reg", "")
+            btn = f".tjm-foto-btn[data-foto='{CC}|{FI}']"
+            pag.wait_for_selector(btn)
+            for cerrar in ("Escape", "#tjm-foto-scrim", "#tjm-foto-x", "#tjm-foto-cerrar"):
+                pag.click(btn)
+                pag.wait_for_selector("#tjm-foto-panel.open")
+                if cerrar == "Escape":
+                    pag.keyboard.press("Escape")
+                elif cerrar == "#tjm-foto-scrim":
+                    pag.mouse.click(200, 450)
+                else:
+                    pag.click(cerrar)
+                pag.wait_for_function("() => getComputedStyle(document.querySelector('#tjm-foto-panel')).visibility === 'hidden'")
+            pag.click(btn)
+            pag.wait_for_selector("#tjm-foto-panel.open")
+            pag.wait_for_timeout(300)
+            filas = pag.eval_on_selector_all("#tjm-foto-panel .tjm-foto-op", """fs => fs.map(f => {
+                const [lg, nom, rol, est] = [...f.children].map(c => c.getBoundingClientRect());
+                return { x: [lg.right, nom.left, rol.left, rol.right, est.right].map(Math.round), alto: Math.round(f.getBoundingClientRect().height),
+                         sel: !!f.querySelector('select') };
+            })""")
+            self.assertGreaterEqual(len(filas), 5)
+            self.assertTrue(any(f["sel"] for f in filas) and any(not f["sel"] for f in filas), "hay filas con selector y con texto")
+            self.assertEqual(len({tuple(f["x"]) for f in filas}), 1, f"columnas desalineadas: {filas}")
+            self.assertLess(max(f["alto"] for f in filas), 2 * min(f["alto"] for f in filas), "ninguna fila en dos renglones")
+            pag.screenshot(path=os.path.join(t.TMP_DIR, "foto_columnas.png"))
+            nav.close()
+        self.assertEqual(errores, [])
+
 
 if __name__ == "__main__":
     unittest.main()

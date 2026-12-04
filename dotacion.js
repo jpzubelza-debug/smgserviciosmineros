@@ -141,6 +141,7 @@
       C.valores = {};
       C.datos.requerida.filter((r) => r.turno === 'todos').forEach((r) => { C.valores[r.funcion_id] = String(r.cantidad); });
       C.original = { ...C.valores };
+      P.op = null;  // el combo del panel de la tarja vuelve a pedir qué centros tienen dotación (con_dotacion)
       renderConfig();
       toast('Dotación guardada.', 'success');
     } catch (err) {
@@ -218,11 +219,20 @@
       if (!P.op) P.op = await api('/api/tarja/opciones');
     } catch (err) { toast(err.message, 'error'); return; }
     const activos = (P.op.centros_costos || []).filter((c) => c.activo !== 0).sort((a, b) => a.id - b.id);
+    const con = activos.filter((c) => c.con_dotacion);
+    const sin = activos.filter((c) => !c.con_dotacion);
     const ctx = typeof window.TarjaContexto === 'function' ? window.TarjaContexto() : {};
     const valido = (c) => activos.some((x) => String(x.id) === String(c));
-    P.cc = valido(ctx.cc) ? String(ctx.cc) : (valido(P.cc) ? P.cc : String((activos[0] || {}).id || ''));
+    // Por defecto cae en un CC con dotación cargada, para no abrir el panel vacío.
+    const porDefecto = String((con[0] || activos[0] || {}).id || '');
+    P.cc = valido(ctx.cc) ? String(ctx.cc) : (valido(P.cc) ? P.cc : porDefecto);
     P.fecha = ctx.fecha || P.fecha || P.op.hoy;
-    $('tjd-cc').innerHTML = activos.map((c) => `<option value="${c.id}" ${String(c.id) === P.cc ? 'selected' : ''}>${c.id} - ${e(c.nombre)}</option>`).join('');
+
+    const opt = (c) => `<option value="${c.id}" ${String(c.id) === P.cc ? 'selected' : ''}>${c.id} - ${e(c.nombre)}</option>`;
+    const grupo = (l, xs) => (xs.length ? `<optgroup label="${l}">${xs.map(opt).join('')}</optgroup>` : '');
+    $('tjd-cc').innerHTML = con.length
+      ? grupo('Con dotación configurada', con) + grupo('Sin configurar', sin)
+      : activos.map(opt).join('');
     $('tjd-fecha').value = P.fecha;
     P.abierto = true;
     $('tjd-panel').classList.add('open');

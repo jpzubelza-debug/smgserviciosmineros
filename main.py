@@ -116,7 +116,29 @@ os.makedirs(DOC_ALMACEN_ADJ_DIR, exist_ok=True)
 
 app = FastAPI()
 app.mount("/Imagenes", StaticFiles(directory=os.path.join(BASE_DIR, "Imagenes")), name="Imagenes")
-app.mount("/ui", StaticFiles(directory=os.path.join(BASE_DIR, "ui")), name="ui")  # design system y shell compartidos
+# Versión de los assets propios (/ui/..., /operaciones/*.js): el commit que despliega Render. Las páginas los piden con
+# ?v=<versión> (ver _versionar_assets), así cada deploy cambia la URL y el navegador no usa una copia vieja de app.css.
+# Sin RENDER_GIT_COMMIT (local) queda "dev": sin caché larga, el navegador revalida en cada carga.
+ASSETS_V = (os.getenv("RENDER_GIT_COMMIT") or "dev")[:8]
+_ASSET_PROPIO = re.compile(r"""(\b(?:src|href)=["'])(/(?:ui/[^"'?#]+|operaciones/[A-Za-z0-9_-]+\.js))(?=["'])""")
+
+
+def _versionar_assets(html: str) -> str:
+    """Agrega ?v=ASSETS_V a los <link>/<script> propios (no toca CDN externos ni URLs que ya tienen query)."""
+    return _ASSET_PROPIO.sub(lambda m: f"{m.group(1)}{m.group(2)}?v={ASSETS_V}", html)
+
+
+class _EstaticosVersionados(StaticFiles):
+    """/ui: con ?v= y una versión real (Render) se cachea un año (la URL cambia en cada deploy); si no, no-cache."""
+
+    async def get_response(self, path, scope):
+        respuesta = await super().get_response(path, scope)
+        versionado = ASSETS_V != "dev" and b"v=" in (scope.get("query_string") or b"")
+        respuesta.headers["Cache-Control"] = "public, max-age=31536000, immutable" if versionado else "no-cache"
+        return respuesta
+
+
+app.mount("/ui", _EstaticosVersionados(directory=os.path.join(BASE_DIR, "ui")), name="ui")  # design system y shell compartidos
 app.mount("/Doc_Log_Viajes", StaticFiles(directory=DOC_LOG_VIAJES_DIR), name="Doc_Log_Viajes")
 app.mount("/Doc_Almacen", StaticFiles(directory=DOC_ALMACEN_DIR), name="Doc_Almacen")
 app.mount("/Doc_Almacen_Adjuntos", StaticFiles(directory=DOC_ALMACEN_ADJ_DIR), name="Doc_Almacen_Adjuntos")
@@ -505,7 +527,7 @@ def _requiere_modulo_administracion(request: Request):
 
 def _leer_html(path: str):
     with open(path, "r", encoding="utf-8") as f:
-        html = f.read()
+        html = _versionar_assets(f.read())
     if path == LOGIN_PATH:
         return html
     session_guard = f"""
@@ -539,6 +561,14 @@ def _leer_html(path: str):
 </script>
 """
     return html.replace("</body>", f"{session_guard}</body>")
+
+
+@app.middleware("http")
+async def html_sin_cache(request: Request, call_next):
+    response = await call_next(request)
+    if response.headers.get("content-type", "").startswith("text/html") and "cache-control" not in response.headers:
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 @app.middleware("http")
@@ -17562,7 +17592,7 @@ def _op_operador(request: Request):
 @app.get("/operador", response_class=HTMLResponse)
 def operador_app_view():
     with open(OPERADOR_PATH, "r", encoding="utf-8") as f:
-        return HTMLResponse(f.read(), headers={"Cache-Control": "no-store"})
+        return HTMLResponse(_versionar_assets(f.read()), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/operador/manifest.webmanifest")
@@ -19069,7 +19099,15 @@ def tarja_script(request: Request):
 @app.get(TARJA_API + "/opciones")
 def tarja_opciones(request: Request):
     _tarja_requiere(request, "consultar")
-    return _tarja_ejecutar(tarja.opciones, escritura=False)
+
+    def operacion(conn):
+        import dotacion_requerida
+        datos = tarja.opciones(conn)
+        con = dotacion_requerida.centros_con_dotacion(conn)  # una sola consulta para todos los centros
+        for c in datos["centros_costos"]:
+            c["con_dotacion"] = c["id"] in con
+        return datos
+    return _tarja_ejecutar(operacion, escritura=False)
 
 
 @app.get(TARJA_API + "/grilla")

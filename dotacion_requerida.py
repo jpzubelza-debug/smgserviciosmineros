@@ -84,6 +84,17 @@ def _filas(conn, cc_id):
         "SELECT funcion_id, turno, cantidad FROM dotacion_requerida WHERE centro_costo_id = ?", (cc_id,)).fetchall()}
 
 
+def centros_con_dotacion(conn, cc_id=None):
+    """Centros de costo con dotación configurada: al menos una fila con cantidad > 0 (de cualquier turno).
+    Único criterio para «configurada» (/api/tarja/dotacion) y «con_dotacion» (/api/tarja/opciones)."""
+    sql = "SELECT DISTINCT centro_costo_id FROM dotacion_requerida WHERE cantidad > 0"
+    params = ()
+    if cc_id is not None:
+        sql += " AND centro_costo_id = ?"
+        params = (cc_id,)
+    return {r[0] for r in conn.execute(sql, params).fetchall()}
+
+
 def _funciones(conn, ids_con_dotacion=()):
     """Funciones activas + las dadas de baja que todavía tienen dotación cargada (se muestran marcadas)."""
     ids = set(ids_con_dotacion)
@@ -221,7 +232,7 @@ def control(conn, cc_id, fecha, turno="todos"):
         "fecha": iso,
         "turno": turno,
         "modo": "todos",
-        "configurada": any(c > 0 for c in filas.values()),
+        "configurada": centro["id"] in centros_con_dotacion(conn, centro["id"]),
         "lineas": lineas,
         "sin_rol": len(sin_rol),
         "sin_rol_personas": sin_rol,

@@ -166,11 +166,45 @@ select option { background: var(--surface); color: var(--text); }
 .drawer.drawer-slide.drawer-foto { width: 520px; }
 #tjm-foto-panel .tjm-foto-grid { display: grid; grid-template-columns: 1fr; gap: 14px; margin-top: 12px; }
 #tjm-foto-panel .tjm-foto-rol { display: flex; align-items: center; gap: 6px; font-size: 12px; padding-bottom: 3px; margin-bottom: 3px; border-bottom: 1px solid var(--border); }
-#tjm-foto-panel .tjm-foto-op { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 1px 0; min-width: 0; }
-#tjm-foto-panel .tjm-foto-op .trunc { flex: 1 1 auto; min-width: 0; }
-#tjm-foto-panel .tjm-foto-op > .muted, #tjm-foto-panel .tjm-foto-op > select.tjm-rol { flex: 0 0 auto; max-width: 130px; font-size: 11px; }
-#tjm-foto-panel .tjm-foto-op > select.tjm-rol { field-sizing: content; }
-#tjm-foto-panel .tjm-foto-op .chip { flex: 0 0 auto; }
+/* Cada fila es una grilla de 4 columnas fijas (legajo | nombre | rol | estado). Todas las filas
+   tienen el mismo ancho disponible, así que las columnas quedan alineadas entre sí, tenga el
+   operador selector de rol o el texto plano de cuando tiene un solo rol. */
+#tjm-foto-panel .tjm-foto-op {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 152px 62px;
+  align-items: center;
+  column-gap: 8px;
+  font-size: 12px;
+  padding: 3px 0;
+  min-width: 0;
+  border-bottom: 1px solid var(--border);
+}
+#tjm-foto-panel .tjm-foto-op:last-child { border-bottom: 0; }
+#tjm-foto-panel .tjm-foto-op > b {
+  justify-self: end;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+#tjm-foto-panel .tjm-foto-op .trunc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#tjm-foto-panel .tjm-foto-op > .muted,
+#tjm-foto-panel .tjm-foto-op > select.tjm-rol {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  field-sizing: fixed;
+}
+#tjm-foto-panel .tjm-foto-op > .chip { justify-self: end; white-space: nowrap; }
+#tjm-foto-panel .tjm-foto-rol { margin-top: 10px; }
 /* Cada empleado en 2 renglones como máximo: el selector de rol compacto entra en la línea del nombre. */
 #tjm-cuerpo .line-item select.tjm-rol {
   height: 18px; min-height: 0; font-size: 11px; line-height: 16px; padding: 0 16px 0 6px; margin: 0 0 0 2px;
