@@ -1057,7 +1057,8 @@
     op: null,       // /opciones
     datos: null,    // resultado procesado
     cargado: null,  // clave desde|horizonte ya cargada
-    fotos: new Set(), // fechas con el panel «Foto del turno» abierto (clave cc|fecha)
+    foto: null,          // clave cc|fecha de la «Foto del turno» abierta en el panel lateral (null = cerrado)
+    fotoDatos: new Map(), // clave → { cc, f, ingresos, pe, vigencia } de cada fecha dibujada (lo usa el panel)
   };
   let abrirGrilla = null; // window.tjAbrir original de la grilla
 
@@ -1484,6 +1485,69 @@
         ${g.gente.map(op).join('')}</div>`).join('')}</div>`;
   }
 
+  /* Panel lateral derecho de la «Foto del turno» (mismo componente que «Control de dotación», /ui/app.css .drawer-slide).
+   * Queda montado y se desliza; se cierra con la X, el fondo o Esc. Los selectores de rol funcionan igual que en la tabla. */
+  function montarFotoPanel() {
+    if ($('tjm-foto-panel')) return;
+    const scrim = document.createElement('div');
+    scrim.className = 'scrim scrim-fade';
+    scrim.id = 'tjm-foto-scrim';
+    const panel = document.createElement('aside');
+    panel.className = 'drawer drawer-slide drawer-foto';
+    panel.id = 'tjm-foto-panel';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-labelledby', 'tjm-foto-titulo');
+    panel.setAttribute('aria-hidden', 'true');
+    panel.innerHTML = `
+      <div class="drawer-head">
+        <div><h2 id="tjm-foto-titulo">Foto del turno</h2><p id="tjm-foto-sub"></p></div>
+        <button type="button" class="btn btn-ghost btn-icon" id="tjm-foto-x" aria-label="Cerrar">${ic('x')}</button>
+      </div>
+      <div class="drawer-body" id="tjm-foto-body"></div>
+      <div class="drawer-foot"><button type="button" class="btn" id="tjm-foto-cerrar">Cerrar</button></div>`;
+    document.body.append(scrim, panel);
+    scrim.addEventListener('click', cerrarFoto);
+    $('tjm-foto-x').addEventListener('click', cerrarFoto);
+    $('tjm-foto-cerrar').addEventListener('click', cerrarFoto);
+    $('tjm-foto-body').addEventListener('change', (ev) => { const s = ev.target.closest('.tjm-rol'); if (s) guardarRol(s); });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && M.foto && !(window.SMG && SMG.menuActual && SMG.menuActual())) { ev.stopPropagation(); cerrarFoto(); }
+    }, true);
+    window.addEventListener('hashchange', () => { if (M.foto && !/^#\/?tarja\/movimientos/.test(location.hash)) cerrarFoto(); });
+  }
+  function marcarBotonesFoto() {
+    (cuerpo()?.querySelectorAll('.tjm-foto-btn') || []).forEach((b) => b.setAttribute('aria-expanded', String(b.dataset.foto === M.foto)));
+  }
+  function abrirFoto(clave) {
+    montarFotoPanel();
+    M.foto = clave;
+    pintarFotoPanel();
+    $('tjm-foto-panel').classList.add('open');
+    $('tjm-foto-panel').setAttribute('aria-hidden', 'false');
+    $('tjm-foto-scrim').classList.add('open');
+    marcarBotonesFoto();
+    $('tjm-foto-x').focus();
+  }
+  function cerrarFoto() {
+    if (!M.foto) return;
+    const clave = M.foto;
+    M.foto = null;
+    $('tjm-foto-panel').classList.remove('open');
+    $('tjm-foto-panel').setAttribute('aria-hidden', 'true');
+    $('tjm-foto-scrim').classList.remove('open');
+    marcarBotonesFoto();
+    const b = [...(cuerpo()?.querySelectorAll('.tjm-foto-btn') || [])].find((x) => x.dataset.foto === clave);
+    if (b) b.focus();
+  }
+  function pintarFotoPanel() {
+    if (!M.foto || !$('tjm-foto-panel')) return;
+    const d = M.fotoDatos.get(M.foto);
+    if (!d) { $('tjm-foto-body').innerHTML = '<div class="empty-state">Esta fecha ya no figura con los filtros actuales.</div>'; return; }
+    $('tjm-foto-sub').textContent = `${d.cc} - ${nombreCC(d.cc)} · ${larga(d.f)} · ${d.vigencia}`;
+    $('tjm-foto-body').innerHTML = panelFoto(fotoTurno(d.ingresos, d.pe), d.vigencia);
+    marcarBotonesFoto();
+  }
+
   // ------------------------------------------------------------------ foto del día
   const ESTADOS_FOTO = {
     sube: { txt: 'Sube ese día', cls: 'chip-ok', orden: 1 },
@@ -1631,6 +1695,7 @@
         <div class="chip-row">${g.permanecen.map(chipPermanece).join('')}</div>`;
     }
 
+    M.fotoDatos.clear();
     const html = ccs.map((cc) => {
       const lista = movs.filter((m) => m.cc === cc);
       const fechas = [...new Set(lista.map((m) => m.fecha))].sort();
@@ -1673,18 +1738,17 @@
         const aviso = [nSinPar ? `${nSinPar} sin par` : '', nSinRol ? `${nSinRol} sin rol` : ''].filter(Boolean).join(' · ');
         // Foto del turno: quedan en obra desde f hasta el próximo cambio del mismo centro de costo (sin depender de "Mostrar").
         const clave = `${cc}|${f}`;
-        const abierta = M.fotos.has(clave);
+        const abierta = M.foto === clave;
         const ingresos = delDia.filter((m) => m.lado === 'entra');
         const sig = base.filter((m) => m.cc === cc && m.fecha > f).map((m) => m.fecha).sort()[0];
         const vigencia = sig ? `del ${corta(f)} al ${corta(sig)}` : `desde el ${corta(f)} en adelante`;
+        M.fotoDatos.set(clave, { cc, f, ingresos, pe, vigencia });
         const fechaTd = `<td${span}><b>${larga(f)}</b><div class="muted">${cuando}</div>
             <div class="muted" title="Dotación: quedan en el proyecto al cierre del día (ingresan + permanecen, sin los que salen).${saDot ? ' Cruce: todos los que estuvieron ese día (dotación + los que salen).' : ''}">Dotación: <b>${dot}</b>${saDot ? ` · cruce: <b>${dot + saDot}</b>` : ''}</div>
             ${verR || verP ? `<div class="chip-row tjm-resumen">${verE ? `<span class="chip chip-ok">${personasDe(en)} ${personasDe(en) === 1 ? 'ingresa' : 'ingresan'}</span>` : ''}${verS ? `<span class="chip chip-bad">${personasDe(sa)} ${personasDe(sa) === 1 ? 'sale' : 'salen'}</span>` : ''}${verP ? `<span class="chip chip-muted" title="Siguen en obra (ya estaban y no salen ese día)">${pe.length} ${pe.length === 1 ? 'permanece' : 'permanecen'}</span>` : ''}</div>` : ''}
             ${aviso ? `<div class="help is-warning-text" title="Sin par: ingresa o sale alguien sin contraparte del mismo rol. Sin rol: falta elegir el rol del turno.">${aviso}</div>` : ''}
-            <button type="button" class="btn btn-sm btn-ghost tjm-foto-btn" data-foto="${e(clave)}" aria-expanded="${abierta}" title="Quiénes quedan en obra ${vigencia}">${ic('chevron-down', 'i-sm')}Foto del turno</button></td>`;
-        const nCols = 1 + (verR ? nRel : 0) + Number(verP);
-        const fotoTr = `<tr class="tjm-foto-fila" data-foto="${e(clave)}"${abierta ? '' : ' hidden'}><td colspan="${nCols}" class="tjm-foto">${panelFoto(fotoTurno(ingresos, pe), vigencia)}</td></tr>`;
-        return `<tr class="tjm-f">${fechaTd}${internas[0].html}</tr>${internas.slice(1).map((x) => `<tr${x.grupo ? ' class="tjm-g"' : ''}>${x.html}</tr>`).join('')}${fotoTr}`;
+            <button type="button" class="btn btn-sm btn-ghost tjm-foto-btn" data-foto="${e(clave)}" aria-haspopup="dialog" aria-controls="tjm-foto-panel" aria-expanded="${abierta}" title="Quiénes quedan en obra ${vigencia} (se abre en el panel lateral)">${ic('users', 'i-sm')}Foto del turno</button></td>`;
+        return `<tr class="tjm-f">${fechaTd}${internas[0].html}</tr>${internas.slice(1).map((x) => `<tr${x.grupo ? ' class="tjm-g"' : ''}>${x.html}</tr>`).join('')}`;
       }).join('');
       if (!nFilas) return '';
       return `<details class="card card-fold" open>
@@ -1696,6 +1760,7 @@
         <tbody>${filas}</tbody></table></div></details>`;
     }).join('');
     cuerpo().innerHTML = html || `<section class="card"><div class="empty-state">No hay datos entre el ${corta(M.desde)} y el ${corta(M.datos.limite)} con estos filtros.</div></section>`;
+    pintarFotoPanel(); // el panel lateral abierto refleja los datos nuevos (p. ej. tras elegir un rol)
   }
 
   // ------------------------------------------------------------------ exportar
@@ -1889,21 +1954,17 @@
     $('tjm-cuerpo').addEventListener('change', (ev) => { const s = ev.target.closest('.tjm-rol'); if (s) guardarRol(s); });
     $('tjm-cuerpo').addEventListener('click', (ev) => {
       if (ev.target.closest('.tjm-rol')) { ev.stopPropagation(); return; }
-      // Foto del turno: abre / cierra el panel de esa fecha (estado propio por fecha; se conserva al redibujar).
+      // Foto del turno: se abre en el panel lateral derecho (otro clic en la misma fecha lo cierra).
       const b = ev.target.closest('.tjm-foto-btn');
       if (!b) return;
-      const k = b.dataset.foto;
-      const abrir = !M.fotos.has(k);
-      if (abrir) M.fotos.add(k); else M.fotos.delete(k);
-      b.setAttribute('aria-expanded', String(abrir));
-      const fila = [...cuerpo().querySelectorAll('tr.tjm-foto-fila')].find((x) => x.dataset.foto === k);
-      if (fila) fila.hidden = !abrir;
+      if (M.foto === b.dataset.foto) cerrarFoto(); else abrirFoto(b.dataset.foto);
     });
   }
 
   /* Cambia de pestaña sin recargar la grilla (abrir=true la vuelve a pedir al servidor). */
   function mostrar(vista, abrir) {
     M.vista = vista;
+    if (vista !== 'mov') cerrarFoto();
     document.querySelectorAll('#tjm-tabs .tjm-tab').forEach((b) => b.classList.toggle('on', b.dataset.v === vista));
     const grilla = $('tj-root');
     if (grilla) grilla.style.display = vista === 'grilla' ? '' : 'none';
