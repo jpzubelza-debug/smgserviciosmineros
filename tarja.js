@@ -70,6 +70,8 @@
     }
     return data;
   }
+  // Avisa que cambiaron datos de la tarja: el panel «Control de dotación» (dotacion.js) se recalcula si está abierto.
+  const avisarCambio = () => document.dispatchEvent(new CustomEvent('tarja:cambio'));
   async function ejecutar(fn, okMsg) {
     if (T.ocupado) return false;
     T.ocupado = true;
@@ -542,6 +544,7 @@
       renderGrilla();
       if (pos) { $('tj-scroll').scrollLeft = pos[0]; $('tj-scroll').scrollTop = pos[1]; }
       pintarSeleccion();
+      avisarCambio();
     }, msg);
   }
   function aplicarASeleccion(texto) {
@@ -826,7 +829,7 @@
         const i = T.g.operadores.findIndex((x) => x.legajo === n.legajo); if (i >= 0) T.g.operadores[i] = n;
         const j = T.visibles.findIndex((x) => x.legajo === n.legajo); if (j >= 0) T.visibles[j] = n;
       });
-      cerrarModal(); renderGrilla(); pintarSeleccion();
+      cerrarModal(); renderGrilla(); pintarSeleccion(); avisarCambio();
     }, msg);
     if ($('tj-d-ok')) $('tj-d-ok').addEventListener('click', () => enviar({ horas_efectivas: $('tj-d-h').value, horas_break: $('tj-d-b').value, observaciones: $('tj-d-o').value }, 'Día actualizado'));
     if ($('tj-d-rest')) $('tj-d-rest').addEventListener('click', () => enviar({ restaurar: true, observaciones: $('tj-d-o').value }, 'Horas recalculadas automáticamente'));
@@ -946,7 +949,7 @@
       if (!res.ok) { $('tj-i-res').innerHTML = ''; toast((data && data.detail) || 'Error al importar.', 'error'); return; }
       ultimo = data;
       mostrar(data, arch.name);
-      if (aplicar) { toast(`Importados ${data.resumen.dias_a_importar} días.`, 'success'); await cargarMes(); }
+      if (aplicar) { toast(`Importados ${data.resumen.dias_a_importar} días.`, 'success'); await cargarMes(); avisarCambio(); }
     };
     const descargar = () => {
       const bin = atob(ultimo.reporte_b64); const bytes = new Uint8Array(bin.length);
@@ -1007,6 +1010,7 @@
 
   instalarEventos();
   window.tjAbrir = () => { abrir().catch((err) => toast(err.message, 'error')); };
+  window.tjGrillaContexto = () => ({ cc: /^\d+$/.test(T.rapidos.cc || '') ? T.rapidos.cc : '', fecha: T.fechaObra || (T.op && T.op.hoy) || '' });
 })();
 
 /* ==================================================================================================
@@ -1420,6 +1424,7 @@
       if (!res.ok) throw new Error(d.detail || `Error ${res.status} del servidor.`);
       toast(`Rol guardado desde el ${corta(d.desde)}; queda para los turnos siguientes hasta que se cambie.`);
       await cargar(true);
+      document.dispatchEvent(new CustomEvent('tarja:cambio'));
     } catch (err) {
       toast(err.message, 'error');
       sel.disabled = false;
@@ -1945,6 +1950,9 @@
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', instalar); else instalar();
   window.tjmAbrir = () => mostrar('mov');
+  // Centro de costo y fecha que se están mirando (para abrir el panel «Control de dotación» en ese contexto).
+  window.TarjaContexto = () => (M.vista === 'mov' ? { cc: M.cc || '', fecha: M.desde || '' }
+    : (window.tjGrillaContexto ? window.tjGrillaContexto() : { cc: '', fecha: '' }));
   // Cálculo puro, para las pruebas (Playwright: procesar, permanecen, agrupación por rol, foto del turno y foto del día).
   window.TarjaMovimientos = { procesar, permanecen, rolEn, relevos, agruparPorRol, fotoTurno, foto, totalesFoto, leerFecha };
 })();

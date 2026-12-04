@@ -1593,6 +1593,11 @@ def migrar_centros_costos(conn):
             conn.execute(f"ALTER TABLE centros_costos ADD COLUMN {nombre} {definicion}")
 
 
+def migrar_dotacion_requerida(conn):
+    import dotacion_requerida
+    dotacion_requerida.migrar(conn)
+
+
 def migrar_seguimiento_cc(conn):
     columnas = {fila[1] for fila in conn.execute("PRAGMA table_info(seguimiento_cc)").fetchall()}
     if not columnas:
@@ -2425,6 +2430,7 @@ def init_sqlite():
                 migrar_personal_funciones(conn)
                 migrar_hs_compensables(conn)
                 migrar_tarja(conn)
+                migrar_dotacion_requerida(conn)
                 migrar_vehiculos_activo(conn)
                 migrar_mantenimiento(conn)
                 sembrar_configuracion_almacen(conn)
@@ -19126,6 +19132,74 @@ async def tarja_rol(request: Request):
     perfil = _tarja_requiere(request, "cargar")
     datos = await _am_json(request)
     return _tarja_ejecutar(lambda conn: tarja.asignar_rol(conn, datos, perfil["usuario"]))
+
+
+# ============================================================================
+# Dotación requerida por centro de costo (Centros de costos) y su control en la Tarja General.
+# Lógica en dotacion_requerida.py; pantalla en dotacion.js (pestaña de Centros de costos + panel lateral de la tarja).
+# ============================================================================
+import dotacion_requerida  # noqa: E402
+
+DOTACION_JS_PATH = os.path.join(BASE_DIR, "dotacion.js")
+
+
+def _dotacion_ejecutar(operacion, escritura=False):
+    conn = get_sqlite_connection()
+    try:
+        if escritura:
+            conn.execute("BEGIN IMMEDIATE")
+        resultado = operacion(conn)
+        if escritura:
+            conn.commit()
+        return resultado
+    except (dotacion_requerida.DotacionError, tarja.TarjaError) as exc:
+        conn.rollback()
+        status = getattr(exc, "status", None) or TARJA_ESTADO_HTTP.get(getattr(exc, "codigo", ""), 400)
+        return JSONResponse({"detail": exc.mensaje}, status_code=status)
+    except HTTPException:
+        conn.rollback()
+        raise
+    except sqlite3.Error as exc:
+        conn.rollback()
+        return JSONResponse({"detail": f"Error de base de datos: {exc}"}, status_code=500)
+    finally:
+        conn.close()
+
+
+@app.get("/operaciones/dotacion.js")
+def dotacion_script(request: Request):
+    _requiere_modulo(request, "operaciones")
+    return FileResponse(DOTACION_JS_PATH, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/operaciones/centros-costos/{id_centro}/dotacion")
+@app.get("/api/operaciones/centros-costos/{id_centro}/dotacion")
+def dotacion_obtener(request: Request, id_centro: int):
+    # La consulta la usan Centros de costos y el panel de la tarja (enlace «Configurar»): alcanza con uno de los dos paneles.
+    try:
+        _requiere_panel(request, "operaciones", "centros_costos")
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+        _tarja_requiere(request, "consultar")
+    return _dotacion_ejecutar(lambda conn: dotacion_requerida.obtener(conn, id_centro))
+
+
+@app.put("/operaciones/centros-costos/{id_centro}/dotacion")
+@app.put("/api/operaciones/centros-costos/{id_centro}/dotacion")
+async def dotacion_guardar(request: Request, id_centro: int, payload: dict = Body(...)):
+    perfil = _requiere_accion(request, "operaciones", "centros_costos", "editar")
+    return _dotacion_ejecutar(lambda conn: dotacion_requerida.guardar(conn, id_centro, payload, perfil["usuario"]),
+                              escritura=True)
+
+
+@app.get(TARJA_API + "/dotacion")
+def tarja_dotacion(request: Request, cc: int, fecha: str = "", turno: str = "todos"):
+    """Requerido contra asignado (dotación al cierre del día) de un centro de costo en una fecha; solo lee."""
+    _tarja_requiere(request, "consultar")
+    if turno != "todos":
+        raise HTTPException(status_code=422, detail="La tarja no distingue día / noche: use turno=todos.")
+    return _dotacion_ejecutar(lambda conn: dotacion_requerida.control(conn, cc, fecha or tarja.hoy().isoformat(), turno))
 
 
 @app.put(TARJA_API + "/regimen")

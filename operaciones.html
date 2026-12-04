@@ -374,6 +374,7 @@
               <button type="button" role="tab" class="tjm-tab on" data-v="grilla" aria-selected="true">Grilla</button>
               <button type="button" role="tab" class="tjm-tab" data-v="mov" aria-selected="false">Próximos movimientos</button>
             </div>
+            <button type="button" class="btn" id="tjd-abrir" aria-haspopup="dialog" aria-controls="tjd-panel" title="Dotación requerida del centro de costo contra la asignada en la tarja"><svg class="i"><use href="#i-users"/></svg>Control de dotación</button>
             <span class="head-actions" id="tj-head-acciones"></span>
           </div>
         </div>
@@ -613,10 +614,14 @@
             <p class="page-sub" id="cc-sub">Obras disponibles para los partes diarios</p>
           </div>
           <div class="head-actions">
+            <div class="seg seg-lg" id="cc-tabs" role="tablist" aria-label="Vista de centros de costos">
+              <button type="button" role="tab" data-cc-tab="" aria-pressed="true" aria-selected="true">Listado</button>
+              <button type="button" role="tab" data-cc-tab="dotacion" aria-pressed="false" aria-selected="false">Dotación requerida</button>
+            </div>
             <button type="button" class="btn btn-primary" id="cc-nuevo" data-op-req="centros_costos:crear"><svg class="i"><use href="#i-plus"/></svg>Nuevo centro de costos</button>
           </div>
         </div>
-        <section class="card" aria-label="Listado de centros de costos">
+        <section class="card" aria-label="Listado de centros de costos" id="cc-listado">
           <div class="toolbar">
             <div class="search"><svg class="i"><use href="#i-search"/></svg><input type="search" class="input" id="cc-q" placeholder="Código, nombre o cliente" aria-label="Buscar centros de costos" autocomplete="off"></div>
             <select class="chip-select" id="cc-f-estado" aria-label="Estado"><option value="">Todos los estados</option><option>Planificación</option><option>En curso</option><option>Finalizado</option><option>Cancelado</option></select>
@@ -633,6 +638,7 @@
           </div>
           <div class="tfoot"><span class="num" id="cc-cuenta">&nbsp;</span></div>
         </section>
+        <div id="ccd-root" class="stack" hidden></div>
       </section>
 
       <!-- ================================================================ Sin acceso -->
@@ -1164,6 +1170,7 @@
       if (b) {
         opMenuFila(b, [
           opPuede('centros_costos', 'editar') && { t: 'Editar', i: 'pencil', fn: () => editarCentroCosto(fila.id) },
+          { t: 'Dotación requerida', i: 'users', fn: () => { location.hash = `#centros/dotacion?cc=${fila.id}`; } },
           opPuede('centros_costos', 'eliminar') && { t: 'Eliminar', i: 'trash', peligro: true, fn: () => eliminarCentroCosto(fila.id, fila.nombre || '') },
         ]);
         return;
@@ -3460,7 +3467,7 @@
     seguimiento: { el: 'panel-seguimiento-cliente', puede: () => opTienePanel('seguimiento_cliente'), abrir: (sub, interna) => opSegVista(sub, interna), siempre: true },
     certificados: { el: 'panel-certificados-cliente', puede: () => opTienePanel('seguimiento_cliente'), abrir: null },
     actas: { el: 'panel-actas-medicion', puede: () => opTienePanel('actas_medicion'), abrir: () => window.amAbrir && window.amAbrir() },
-    centros: { el: 'panel-centros-costos', puede: () => opTienePanel('centros_costos'), abrir: () => cargarCentrosCostosPanel() },
+    centros: { el: 'panel-centros-costos', puede: () => opTienePanel('centros_costos'), abrir: (sub) => { if (window.ccdVista) window.ccdVista(sub); if (sub !== 'dotacion') cargarCentrosCostosPanel(); } },
   };
   const OP_ORDEN = ['panel', 'partes', 'tarja', 'seguimiento', 'actas', 'centros'];
   const opNav = { vista: null, sub: '', interna: false, listo: false };
@@ -3493,7 +3500,7 @@
     if (def && def.abrir && (!opNav.interna || def.siempre)) def.abrir(sub, opNav.interna);
     opNav.interna = false;
     // El shell también escucha hashchange (y limpia las migas): las de la vista se aplican después.
-    const migas = vista === 'certificados' ? ['Certificados'] : vista === 'partes' && sub === 'historial' ? ['Historial'] : vista === 'tarja' && sub === 'movimientos' ? ['Próximos movimientos'] : [];
+    const migas = vista === 'certificados' ? ['Certificados'] : vista === 'partes' && sub === 'historial' ? ['Historial'] : vista === 'tarja' && sub === 'movimientos' ? ['Próximos movimientos'] : vista === 'centros' && sub === 'dotacion' ? ['Dotación requerida'] : [];
     SMG.navegacion(migas);
     setTimeout(() => SMG.navegacion(migas), 0);
     if (cambio) window.scrollTo(0, 0);
@@ -5573,6 +5580,7 @@
 </script>
 <script src="/operaciones/actas-medicion.js"></script>
 <script src="/operaciones/tarja.js"></script>
+<script src="/operaciones/dotacion.js"></script>
 <script src="/ui/tabla-filas.js"></script>
 <script src="/ui/anchos-auto.js" defer></script>
 </body>

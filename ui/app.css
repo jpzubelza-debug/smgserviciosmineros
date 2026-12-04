@@ -889,3 +889,24 @@ button.kpi:hover { border-color: var(--border-strong); }
 .tabla-filas-bar[hidden] { display: none; }
 .tabla-filas-bar label { display: inline-flex; align-items: center; gap: 6px; }
 .tabla-filas-bar select { font: inherit; font-size: 12px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; }
+/* ---------- panel lateral deslizable (Tarja › Control de dotación, dotacion.js) ----------
+   Queda montado: cerrado fuera de pantalla (translateX(100%)), abierto en translateX(0). */
+.drawer.drawer-slide {
+  width: 392px; max-width: 94vw; animation: none; visibility: hidden;
+  transform: translateX(100%); box-shadow: -12px 0 32px rgba(0, 0, 0, .12);
+  transition: transform .22s cubic-bezier(.4, 0, .2, 1), visibility 0s linear .22s;
+}
+.drawer.drawer-slide.open { transform: translateX(0); visibility: visible; transition: transform .22s cubic-bezier(.4, 0, .2, 1); }
+.scrim.scrim-fade { opacity: 0; pointer-events: none; transition: opacity .18s ease; background: rgba(2, 6, 23, .28); }
+.scrim.scrim-fade.open { opacity: 1; pointer-events: auto; }
+.callout.ok { background: var(--success-soft); color: var(--success-text); }
+.callout.bad { background: var(--danger-soft); color: var(--danger-text); }
+.bar.is-ok > span { background: var(--success); }
+.bar.is-bad > span { background: var(--danger); }
+.bar.is-warn > span { background: var(--warning); }
+.dot-linea { padding: var(--s2) 0; border-bottom: 1px solid var(--border); }
+.dot-linea:last-child { border-bottom: 0; }
+.dot-linea-top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); }
+.dot-linea .bar { margin-top: 6px; }
+.dot-grupo { margin: var(--s4) 0 var(--s1); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-faint); }
+.dot-cant { width: 88px; text-align: center; }
