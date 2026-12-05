@@ -2011,10 +2011,17 @@
         <button type="button" class="btn ${o.cronometro ? 'ghost' : ''}" id="mto-crono">${o.cronometro ? 'Pausar' : 'Iniciar'}</button></div>
         <div class="field"><label for="mto-txt">Avance, motivo de espera o corrección final</label><textarea id="mto-txt" class="input" maxlength="2000" placeholder="¿Qué hiciste?"></textarea></div>
         <button type="button" class="btn ghost" data-acc="avance">Cargar avance</button>
-        <button type="button" class="btn ghost" id="mto-foto-btn">Agregar foto</button>
-        <button type="button" class="btn ghost" data-acc="espera">Poner en espera (repuestos, etc.)</button>
+        <button type="button" class="foto-btn-sec" id="mto-foto-btn">
+          <svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+          Sacar foto</button>
+        <button type="button" class="foto-btn-sec" id="mto-galeria-btn">
+          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+          Elegir de la galería</button>
+        <button type="button" class="btn ghost" data-acc="espera" style="margin-top:10px">Poner en espera (repuestos, etc.)</button>
         <button type="button" class="btn" data-acc="final">Corrección final: terminé</button>
-        <input type="file" id="mto-foto" accept="image/*" capture="environment" hidden>` : ''}
+        <!-- Con capture abre la cámara; sin capture, la galería / archivos (admite varias). -->
+        <input type="file" id="mto-foto" accept="image/*" capture="environment" hidden>
+        <input type="file" id="mto-foto-galeria" accept="image/*" multiple hidden>` : ''}
       <h3 style="margin:16px 0 6px;font-size:.78rem;text-transform:uppercase;color:var(--muted)">Historial</h3>
       ${o.eventos.map((e) => `<div class="meta" style="margin-bottom:6px"><b>${esc(MT_EVENTO[e.tipo] || e.tipo)}</b> · ${esc(e.autor)} · ${mtFecha(e.creado_en)}${e.texto ? `<br>${esc(e.texto)}` : ''}</div>`).join('')}`,
     '<button class="btn ghost" type="button" data-cancel>Cerrar</button>');
@@ -2040,11 +2047,31 @@
       } catch (err) { boton.disabled = false; toast(err.message, 'err'); }
     };
     $('mto-crono').addEventListener('click', (e) => hacer(o.cronometro ? 'pausar' : 'iniciar', e.target));
-    $('mto-foto-btn').addEventListener('click', () => $('mto-foto').click());
-    $('mto-foto').addEventListener('change', async () => {
-      const f = $('mto-foto').files[0]; if (!f) return;
-      const b = $('mto-foto-btn'); b.disabled = true; b.innerHTML = '<span class="spinner"></span>';
-      try { await mtSubirFoto(`/operador/api/mt/ordenes/${o.id}/fotos`, f); toast('Foto agregada.', 'ok'); mtAbrirOrden(o.id); } catch (err) { b.disabled = false; b.textContent = 'Agregar foto'; toast(err.message, 'err'); }
+    // Cámara o galería: los dos inputs terminan en la misma subida (una foto por pedido, secuencial).
+    const fotoInputs = ['mto-foto', 'mto-foto-galeria'];
+    const fotoBotones = ['mto-foto-btn', 'mto-galeria-btn'].map($);
+    const limpiarFotoInputs = () => fotoInputs.forEach((id) => { if ($(id)) $(id).value = ''; });
+    const subirFotosOT = async (archivos) => {
+      const imagenes = archivos.filter((f) => !f.type || f.type.startsWith('image/'));
+      if (imagenes.length < archivos.length) toast('Se ignoraron archivos que no son imágenes.', 'err');
+      if (!imagenes.length) return;
+      fotoBotones.forEach((b) => { b.disabled = true; b.classList.add('cargando'); });
+      let ok = 0, error = null;
+      for (const f of imagenes) {
+        try { await mtSubirFoto(`/operador/api/mt/ordenes/${o.id}/fotos`, f); ok += 1; } catch (err) { error = err; }
+      }
+      fotoBotones.forEach((b) => { b.disabled = false; b.classList.remove('cargando'); });
+      if (error) toast(ok ? `Se agregaron ${ok} de ${imagenes.length} fotos. ${error.message}` : error.message, 'err');
+      else toast(ok > 1 ? `Se agregaron ${ok} fotos.` : 'Foto agregada.', 'ok');
+      if (ok) mtAbrirOrden(o.id);
+    };
+    fotoInputs.forEach((id, i) => {
+      fotoBotones[i].addEventListener('click', () => { limpiarFotoInputs(); $(id).click(); });
+      $(id).addEventListener('change', () => {
+        const archivos = Array.from($(id).files || []);
+        limpiarFotoInputs();
+        subirFotosOT(archivos);
+      });
     });
     $('sheet-root').querySelectorAll('[data-acc]').forEach((b) => b.addEventListener('click', () => hacer(b.dataset.acc, b)));
   }
