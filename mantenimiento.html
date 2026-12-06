@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/ui/app.css">
 <script src="/ui/shell.js"></script>
 <script src="/ui/separar-novedades.js"></script>
+<script src="/ui/mt-proyeccion.js"></script>
 <style>
   /* Mantenimiento sobre el design system (/ui/app.css): acá va solo lo propio del módulo */
   #vista { display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
@@ -717,9 +718,16 @@
 
   async function pintarPreventivo(soloFiltro) {
     const vista = st.filtros.prev;
+    if (vista === 'proyeccion') { // fechas estimadas por ritmo diario e insumos del horizonte (ui/mt-proyeccion.js)
+      $('vista').innerHTML = `${cabecera('Preventivo', 'Proyección: fecha estimada de cada servicio según el ritmo diario del equipo y los insumos que van a hacer falta',
+        chips('prev', [['estado', 'Vencimientos'], ['planes', 'Planes'], ['lecturas', 'Lecturas a revisar'], ['proyeccion', 'Proyección']]))}<div id="mt-proy" style="display:flex;flex-direction:column;gap:var(--s4)"></div>`;
+      enlazarBarra('prev', pintarPreventivo);
+      window.MtProyeccion.pintar($('mt-proy'), { puedeGestionar: puede('preventivo', 'gestionar'), toast });
+      return;
+    }
     if (!soloFiltro) {
       $('vista').innerHTML = `${cabecera('Preventivo', 'Vencimientos por horas, km o días: vence lo que ocurra primero',
-          `${chips('prev', [['estado', 'Vencimientos'], ['planes', 'Planes'], ['lecturas', 'Lecturas a revisar']])}
+          `${chips('prev', [['estado', 'Vencimientos'], ['planes', 'Planes'], ['lecturas', 'Lecturas a revisar'], ['proyeccion', 'Proyección']])}
           ${vista === 'planes' && puede('preventivo', 'gestionar') ? `<button class="btn btn-primary" id="btn-nuevo-plan">${conIcono('plus', 'Nuevo plan')}</button>` : ''}`)}
         <div class="card"><div class="toolbar">${vista === 'estado' ? chips('prevest', [['', 'Todos'], ['VENCIDO', 'Vencidos'], ['PROXIMO', 'Próximos'], ['REVISAR', 'Revisar lectura']]) : ''}
           ${buscador('prev', 'Buscar equipo, plan…')}</div>${listaHtml()}</div>`;

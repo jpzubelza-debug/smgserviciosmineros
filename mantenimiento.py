@@ -255,6 +255,8 @@ def migrar(conn):
     mantenimiento_checklist.migrar(conn)
     import mantenimiento_preventivo  # preventivo, repuestos y control del horómetro (etapa 2)
     mantenimiento_preventivo.migrar(conn)
+    import mantenimiento_proyeccion  # proyección del preventivo: ritmo diario, insumos por plan y variantes
+    mantenimiento_proyeccion.migrar(conn)
 
 
 # ============================================================================

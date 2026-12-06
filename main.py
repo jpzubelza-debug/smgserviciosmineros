@@ -20062,6 +20062,115 @@ async def mt_preventivo_lectura_revisada(request: Request, obs_id: int):
     return _mt_ejecutar(lambda conn: mpv.revisar_observada(conn, obs_id, datos.get("nota"), _mt_autor(perfil)))
 
 
+# --- preventivo › proyección: ritmo diario, insumos por plan / variantes por equipo, proyección y su PDF ---
+import mantenimiento_proyeccion as mproy  # noqa: E402
+
+
+@app.get(MT_API + "/preventivo/ritmo")
+def mt_proy_ritmos(request: Request):
+    _mt_requiere(request, "preventivo", "consultar")
+    return _mt_ejecutar(mproy.ritmos, escritura=False)
+
+
+@app.put(MT_API + "/preventivo/ritmo/{ci}")
+async def mt_proy_ritmo_guardar(request: Request, ci: str):
+    perfil = _mt_requiere(request, "preventivo", "gestionar")
+    datos = await _am_json(request)
+    return _mt_ejecutar(lambda conn: mproy.guardar_ritmo(conn, ci, datos, _mt_autor(perfil)))
+
+
+@app.get(MT_API + "/preventivo/proyeccion")
+def mt_proy_proyeccion(request: Request, cis: str = "", dias: int = 90, base: str = "manual"):
+    _mt_requiere(request, "preventivo", "consultar")
+    return _mt_ejecutar(lambda conn: mproy.proyeccion(conn, cis, dias, base), escritura=False)
+
+
+@app.get(MT_API + "/preventivo/proyeccion/informe")
+def mt_proy_informe(request: Request, cis: str = "", dias: int = 90, base: str = "manual"):
+    perfil = _mt_requiere(request, "preventivo", "consultar")
+    autor = _mt_autor(perfil)
+
+    def generar(conn):
+        datos = mproy.proyeccion(conn, cis, dias, base)
+        numero = mproy.registrar_informe(conn, {"cis": cis, "dias": dias, "base": base}, autor)
+        return datos, numero
+    r = _mt_ejecutar(generar)
+    if isinstance(r, JSONResponse):
+        return r
+    datos, numero = r
+    datos["emitido_por"] = autor
+    pdf = mproy.informe_pdf(datos, numero, MEMBRETE_LOGO_PATH)
+    from urllib.parse import quote
+    nombre = f"{numero} PROYECCIÓN DE MANTENIMIENTO PREVENTIVO.PDF"
+    return Response(pdf, media_type="application/pdf", headers={
+        "Content-Disposition": f"inline; filename=\"{numero}.pdf\"; filename*=UTF-8''{quote(nombre)}",
+        "X-Informe-Nombre": quote(nombre), "Access-Control-Expose-Headers": "X-Informe-Nombre"})
+
+
+@app.get(MT_API + "/preventivo/insumos")
+def mt_proy_editor_insumos(request: Request):
+    _mt_requiere(request, "preventivo", "consultar")
+    return _mt_ejecutar(mproy.editor_insumos, escritura=False)
+
+
+@app.get(MT_API + "/preventivo/productos")
+def mt_proy_productos(request: Request, q: str = ""):
+    _mt_requiere(request, "preventivo", "consultar")
+    return _mt_ejecutar(lambda conn: mproy.buscar_productos(conn, q), escritura=False)
+
+
+@app.get(MT_API + "/preventivo/planes/{plan_id}/insumos")
+def mt_proy_plan_insumos(request: Request, plan_id: int):
+    _mt_requiere(request, "preventivo", "consultar")
+    return _mt_ejecutar(lambda conn: mproy.lineas_plan(conn, plan_id), escritura=False)
+
+
+@app.post(MT_API + "/preventivo/planes/{plan_id}/insumos")
+async def mt_proy_plan_insumo_crear(request: Request, plan_id: int):
+    perfil = _mt_requiere(request, "preventivo", "gestionar")
+    datos = await _am_json(request)
+    return _mt_ejecutar(lambda conn: mproy.guardar_linea_plan(conn, plan_id, datos, _mt_autor(perfil)))
+
+
+@app.put(MT_API + "/preventivo/planes/{plan_id}/insumos/{linea_id}")
+async def mt_proy_plan_insumo_modificar(request: Request, plan_id: int, linea_id: int):
+    perfil = _mt_requiere(request, "preventivo", "gestionar")
+    datos = await _am_json(request)
+    return _mt_ejecutar(lambda conn: mproy.guardar_linea_plan(conn, plan_id, datos, _mt_autor(perfil), linea_id))
+
+
+@app.delete(MT_API + "/preventivo/planes/{plan_id}/insumos/{linea_id}")
+def mt_proy_plan_insumo_borrar(request: Request, plan_id: int, linea_id: int):
+    _mt_requiere(request, "preventivo", "gestionar")
+    return _mt_ejecutar(lambda conn: mproy.borrar_linea_plan(conn, plan_id, linea_id))
+
+
+@app.get(MT_API + "/preventivo/planes/{plan_id}/equipos/{ci}/insumos")
+def mt_proy_variantes(request: Request, plan_id: int, ci: str):
+    _mt_requiere(request, "preventivo", "consultar")
+    return _mt_ejecutar(lambda conn: mproy.variantes(conn, plan_id, ci), escritura=False)
+
+
+@app.post(MT_API + "/preventivo/planes/{plan_id}/equipos/{ci}/insumos")
+async def mt_proy_variante_crear(request: Request, plan_id: int, ci: str):
+    perfil = _mt_requiere(request, "preventivo", "gestionar")
+    datos = await _am_json(request)
+    return _mt_ejecutar(lambda conn: mproy.guardar_variante(conn, plan_id, ci, datos, _mt_autor(perfil)))
+
+
+@app.put(MT_API + "/preventivo/planes/{plan_id}/equipos/{ci}/insumos/{var_id}")
+async def mt_proy_variante_modificar(request: Request, plan_id: int, ci: str, var_id: int):
+    perfil = _mt_requiere(request, "preventivo", "gestionar")
+    datos = await _am_json(request)
+    return _mt_ejecutar(lambda conn: mproy.guardar_variante(conn, plan_id, datos.get("ci") or ci, datos, _mt_autor(perfil), var_id))
+
+
+@app.delete(MT_API + "/preventivo/planes/{plan_id}/equipos/{ci}/insumos/{var_id}")
+def mt_proy_variante_borrar(request: Request, plan_id: int, ci: str, var_id: int):
+    _mt_requiere(request, "preventivo", "gestionar")
+    return _mt_ejecutar(lambda conn: mproy.borrar_variante(conn, plan_id, ci, var_id))
+
+
 def _mt_revisar_preventivo(ci=""):
     """Mail a quienes gestionan el preventivo cuando un equipo pasa a Próximo o Vencido. Nunca corta la operación."""
     try:
