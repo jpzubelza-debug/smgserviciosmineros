@@ -151,17 +151,18 @@ select option { background: var(--surface); color: var(--text); }
 }
 /* Tarja → Próximos movimientos: tabla de relevos (quién ingresa en lugar de quién sale, por rol). */
 #tjm-cuerpo .tbl td { vertical-align: top; }
-/* Separador más marcado entre fechas (cambio de turno) */
-#tjm-cuerpo .tbl tbody tr.tjm-f:not(:first-child) > td { border-top: 3px solid #0f172a; }
-#tjm-cuerpo .tbl tbody tr.tjm-f:not(:first-child) > td[rowspan] { padding-top: 10px; }
 #tjm-cuerpo .tbl td.tjm-sinpar { background: var(--warning-soft); }
 #tjm-cuerpo .tbl td.tjm-sep { background: var(--warning-soft); color: var(--warning-text); font-size: 11px; font-weight: 600; padding-top: 4px; padding-bottom: 4px; }
 #tjm-cuerpo .tjm-vacio { font-style: italic; font-size: 12px; display: inline-block; padding: 4px 0; }
-#tjm-cuerpo .tjm-resumen { margin-top: 4px; }
+/* Fechas de cambio de cada proyecto: renglón con cantidades que despliega el detalle */
+#tjm-cuerpo .tjm-fecha + .tjm-fecha { border-top: 1px solid var(--border); }
+#tjm-cuerpo .tjm-fecha > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; padding: 8px 16px 8px 32px; }
+#tjm-cuerpo .tjm-fecha > summary:hover, #tjm-cuerpo .tjm-fecha[open] > summary { background: var(--surface-2); }
+#tjm-cuerpo .tjm-fecha-dia { min-width: 150px; }
+#tjm-cuerpo .tjm-fecha > summary > .spacer { flex: 1; }
 /* Permanecen alineados por rol: línea fina al empezar cada rol dentro de una fecha */
 #tjm-cuerpo .tbl tbody tr.tjm-g > td { border-top: 1px solid var(--border-strong); }
-/* Foto del turno: botón en la celda Fecha; el detalle se abre en el panel lateral derecho (#tjm-foto-panel) */
-#tjm-cuerpo .tjm-foto-btn { margin-top: 6px; padding-left: 4px; }
+/* Foto del turno: botón en el renglón de la fecha; el detalle se abre en el panel lateral derecho (#tjm-foto-panel) */
 #tjm-cuerpo .tjm-foto-btn[aria-expanded="true"] { background: var(--accent-soft); color: var(--text); }
 .drawer.drawer-slide.drawer-foto { width: 520px; }
 #tjm-foto-panel .tjm-foto-grid { display: grid; grid-template-columns: 1fr; gap: 14px; margin-top: 12px; }

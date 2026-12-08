@@ -11,8 +11,10 @@
   const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
   const INI = 'LMMJVSD';
   const CATS = { trabajado: 'Trabajado (por obra)', cambio: 'Cambio de turno', descanso: 'Descanso', vacaciones: 'Vacaciones', ausencia: 'Ausencia / licencia', otro: 'Otro estado', vacia: '(Sin color)' };
-  const TOTALES = [['trabajados', 'Trab.', 'Días trabajados'], ['cambios_turno', 'C.T.', 'Días de cambio de turno'], ['descansos', 'Desc.', 'Descansos'],
+  const TOTALES = [['trabajados', 'Trab.', 'Días trabajados'], ['extras', 'Extra', 'Jornadas extra'], ['cambios_turno', 'C.T.', 'Días de cambio de turno'], ['descansos', 'Desc.', 'Descansos'],
     ['vacaciones', 'Vac.', 'Vacaciones'], ['ausencias', 'Aus.', 'Ausencias'], ['horas_efectivas', 'Hs ef.', 'Horas efectivas'], ['horas_break', 'Hs br.', 'Horas de break']];
+  const COLOR_EXTRA = '#7c3aed';  // jornada extra: mismo violeta que el Excel (tarja.py › COLOR_EXTRA)
+  const DIAS_TURNO_COMPLETO = 7;  // desde esta cantidad de días seguidos, marcar todo el tramo como extra muestra un aviso
   const OPS_TXT = [['eq', 'Es igual a'], ['ne', 'No es igual a'], ['starts', 'Comienza con'], ['ends', 'Termina con'], ['contains', 'Contiene'], ['notcontains', 'No contiene']];
   // Obra (hoy) sin centro de costo: hoy sin carga y sin ningún centro trabajado antes. Valor '-' en el filtro de arriba.
   const SIN_CC = '(Sin centro de costo)';
@@ -166,7 +168,7 @@
     return bg;
   }
   function cerrarModal() { const bg = $('tj-modal'); if (bg) bg.classList.remove('open'); }
-  const modalAbierto = () => { const bg = $('tj-modal'); return !!(bg && bg.classList.contains('open')); };
+  const modalAbierto = () => { const bg = $('tj-modal'); return !!(bg && bg.classList.contains('open')) || SMG.hayDialogoAbierto(); };
 
   // ---------------------------------------------------------------- columnas (para filtros y orden)
   function columnas() {
@@ -310,7 +312,7 @@
       </div>`;
     const ayuda = puede('cargar')
       ? ['Clic o arrastre: seleccionar celdas (Ctrl agrega, Shift extiende)', 'Escriba un código o centro de costo y Enter para cargar', 'Supr: borra la selección · F2: edita la celda',
-        'Ctrl+C / Ctrl+V: copiar y pegar rangos', 'Doble clic: horas del día y horas a mano', 'Flechas, Enter y Tab: moverse por la grilla']
+        'Ctrl+C / Ctrl+V: copiar y pegar rangos', 'Doble clic: horas del día y horas a mano', 'Jornada extra: seleccione días trabajados y use el botón «Jornada extra» (otra vez para quitarla)', 'Flechas, Enter y Tab: moverse por la grilla']
       : ['Solo consulta: su usuario no tiene habilitada la carga.', 'Doble clic en un día: ver horas e historial'];
     root().innerHTML = `
       <section class="card" aria-label="Grilla de la tarja">
@@ -327,6 +329,7 @@
           <select class="chip-select ${r.regimen ? 'on' : ''}" id="tj-f-reg" aria-label="Régimen de turno">${opts([['', 'Todos los regímenes'], ['Rotativo', 'Rotativo'], ['Diario', 'Diario']], r.regimen)}</select>
           <div class="search">${ic('search')}<input type="search" class="input" id="tj-f-q" value="${e(r.q)}" placeholder="Legajo o nombre" aria-label="Buscar legajo o nombre" autocomplete="off"></div>
           <button type="button" class="btn btn-sm" id="tj-tot"></button>
+          ${puede('cargar') ? '<button type="button" class="btn btn-sm" id="tj-extra" disabled></button>' : ''}
           <button type="button" class="btn btn-ghost btn-sm" id="tj-borrar-todo">Borrar filtros</button>
           <span class="spacer"></span>
           <span class="muted num" id="tj-cuenta"></span>
@@ -362,6 +365,7 @@
     let tq = null;
     $('tj-f-q').addEventListener('input', (ev) => { clearTimeout(tq); tq = setTimeout(() => { T.rapidos.q = ev.target.value; aplicarFiltros(); }, 200); });
     $('tj-tot').addEventListener('click', () => { T.mostrarTot = !T.mostrarTot; renderGrilla(); guardarPrefs(); });
+    if ($('tj-extra')) $('tj-extra').addEventListener('click', (ev) => { ev.currentTarget.blur(); alternarExtra(); });
     $('tj-borrar-todo').addEventListener('click', () => { T.filtros = {}; T.orden = null; T.rapidos = { cc: '', estado: '', regimen: '', q: '' }; render(); guardarPrefs(); });
     $('tj-exp-f').addEventListener('click', () => exportar(true));
     $('tj-exp-t').addEventListener('click', () => exportar(false));
@@ -410,6 +414,7 @@
     $('tj-ley').innerHTML = `<span class="chip"><i class="swatch" style="--cell:${e(cc0)}"></i>Centro de costo (color por obra)</span>
       <span class="chip"><i class="swatch" style="--cell:${e(T.op.color_cambio_turno)}"></i>Cambio de turno (línea inferior)</span>
       <span class="chip"><i class="swatch" style="--cell:var(--danger)"></i>Horas a mano (esquina)</span>
+      <span class="chip"><i class="swatch" style="--cell:${COLOR_EXTRA}"></i>Jornada extra (recuadro)</span>
       ${k.map((c) => `<span class="chip" title="${e(c.descripcion)}"><i class="swatch" style="--cell:${e(c.color)}"></i><b>${e(c.codigo)}</b>${e(c.descripcion)}</span>`).join('')}`;
   }
 
@@ -446,9 +451,10 @@
         if (!cel) return `<td class="${cls}" data-r="${ri}" data-c="${ci}"></td>`;
         if (cel.ct) cls += ' ct is-shift';
         if (cel.m) cls += ' man is-manual';
+        if (cel.x) cls += ' ext';
         const bg = colorDe(cel);
-        const tip = `${cel.c} - ${descCodigo(cel.c)}\n${nf(cel.h)} h efectivas + ${nf(cel.b)} h break${cel.ct ? '\nCambio de turno (subida / bajada)' : ''}${cel.m ? '\nHoras editadas a mano' : ''}${cel.o ? `\nObs.: ${cel.o}` : ''}`;
-        return `<td class="${cls}" data-r="${ri}" data-c="${ci}" style="--cell:${e(bg)}" title="${e(tip)}">${e(cel.c)}</td>`;
+        const tip = `${cel.c} - ${descCodigo(cel.c)}\n${nf(cel.h)} h efectivas + ${nf(cel.b)} h break${cel.x ? '\nJornada extra' : ''}${cel.ct ? '\nCambio de turno (subida / bajada)' : ''}${cel.m ? '\nHoras editadas a mano' : ''}${cel.o ? `\nObs.: ${cel.o}` : ''}`;
+        return `<td class="${cls}" data-r="${ri}" data-c="${ci}" style="--cell:${e(bg)}${cel.x ? `;outline:2px solid ${COLOR_EXTRA};outline-offset:-2px` : ''}" title="${e(tip)}">${e(cel.c)}</td>`;
       }).join('');
       return `<tr><td class="fx fx1 sg-fix sg-fix-1">${e(o.legajo)}</td><td class="fx fx2 sg-fix sg-fix-2 sg-link" data-tj-op="${e(o.legajo)}" title="${e(o.nombre)} · Régimen ${e(o.regimen)}"><span class="chip ${o.regimen === 'Diario' ? 'chip-accent' : 'chip-muted'} sg-tag tj-reg">${o.regimen === 'Diario' ? 'DIA' : 'ROT'}</span>${e(o.nombre)}</td>
         <td class="fx fx3 sg-fix sg-fix-3" title="${e(ob.pendiente ? `Pendiente: ${sinCargar}` : ob.texto)}">${obra}</td>${dias}
@@ -464,6 +470,7 @@
     $('tj-tot').classList.toggle('btn-primary', !T.mostrarTot && totFiltrado);
     $('tj-tot').setAttribute('aria-pressed', String(T.mostrarTot));
     resumenCentros();
+    pintarBotonExtra();
   }
 
   function resumenCentros() {
@@ -499,6 +506,7 @@
       cnt.textContent = n === 1 ? '1 celda seleccionada' : `${n.toLocaleString('es-AR')} celdas seleccionadas`;
       cnt.hidden = n < 2;
     }
+    pintarBotonExtra();
   }
   function celdasSeleccionadas() {
     const vistas = new Set(); const salida = [];
@@ -535,22 +543,80 @@
     if (!puede('cargar')) { toast('Su usuario no tiene habilitada la carga de la tarja.', 'error'); return false; }
     if (!cambios.length) return false;
     return ejecutar(async () => {
-      const res = await api(`${API}/celdas`, 'POST', { desde: T.desde, hasta: T.hasta, cambios });
-      (res.operadores || []).forEach((n) => {
-        const i = T.g.operadores.findIndex((o) => o.legajo === n.legajo); if (i >= 0) T.g.operadores[i] = n;
-        const j = T.visibles.findIndex((o) => o.legajo === n.legajo); if (j >= 0) T.visibles[j] = n;
-      });
-      const sc = $('tj-scroll'); const pos = sc ? [sc.scrollLeft, sc.scrollTop] : null;
-      renderGrilla();
-      if (pos) { $('tj-scroll').scrollLeft = pos[0]; $('tj-scroll').scrollTop = pos[1]; }
-      pintarSeleccion();
-      avisarCambio();
+      refrescarFilas(await api(`${API}/celdas`, 'POST', { desde: T.desde, hasta: T.hasta, cambios }));
     }, msg);
+  }
+  // Reemplaza las filas que devolvió el servidor y redibuja sin perder la selección ni el desplazamiento.
+  function refrescarFilas(res) {
+    (res.operadores || []).forEach((n) => {
+      const i = T.g.operadores.findIndex((o) => o.legajo === n.legajo); if (i >= 0) T.g.operadores[i] = n;
+      const j = T.visibles.findIndex((o) => o.legajo === n.legajo); if (j >= 0) T.visibles[j] = n;
+    });
+    const sc = $('tj-scroll'); const pos = sc ? [sc.scrollLeft, sc.scrollTop] : null;
+    renderGrilla();
+    if (pos) { $('tj-scroll').scrollLeft = pos[0]; $('tj-scroll').scrollTop = pos[1]; }
+    pintarSeleccion();
+    avisarCambio();
   }
   function aplicarASeleccion(texto) {
     const cods = celdasSeleccionadas().map(({ o, d }) => ({ legajo: o.legajo, fecha: d.fecha, codigo: texto }));
     const n = cods.length;
     return guardar(cods, texto ? `${n} día(s) cargados con ${texto.toUpperCase()}` : `${n} día(s) borrados`);
+  }
+
+  // ---------------------------------------------------------------- jornada extra
+  const esTrabajado = (cel) => !!cel && (!cel.e || !!(codigo(cel.c) || {}).cuenta_como_trabajado);
+  // Selección separada en días trabajados y el resto. quitar = todos los trabajados ya son jornada extra.
+  function seleccionExtra() {
+    const sel = celdasSeleccionadas();
+    const trab = sel.filter(({ o, d }) => esTrabajado(o.dias[d.fecha]));
+    return { sel, trab, quitar: trab.length > 0 && trab.every(({ o, d }) => o.dias[d.fecha].x) };
+  }
+  function pintarBotonExtra() {
+    const b = $('tj-extra'); if (!b) return;
+    const { sel, quitar } = seleccionExtra();
+    b.disabled = !sel.length;
+    b.textContent = quitar ? 'Quitar jornada extra' : 'Jornada extra';
+    b.title = sel.length ? 'Marca o quita la jornada extra en los días trabajados seleccionados' : 'Seleccione uno o más días trabajados';
+  }
+  /* Turnos largos (Rotativo) que quedarían enteros como jornada extra al marcar `dias`: ahí la subida y la bajada dejan de
+   * ser cambio de turno y pasan a jornada completa. Los viajes cortos durante el descanso no se avisan. */
+  function turnosCompletos(dias) {
+    const nuevos = new Set(dias.map(({ o, d }) => `${o.legajo}|${d.fecha}`));
+    const ops = [...new Set(dias.map(({ o }) => o))].filter((o) => o.regimen !== 'Diario');
+    return ops.filter((o) => {
+      let largo = 0; let todo = true; let toca = false;
+      const cierra = () => { const r = largo >= DIAS_TURNO_COMPLETO && todo && toca; largo = 0; todo = true; toca = false; return r; };
+      for (const d of T.g.dias) {
+        const cel = o.dias[d.fecha];
+        if (esTrabajado(cel)) {
+          const nuevo = nuevos.has(`${o.legajo}|${d.fecha}`);
+          largo += 1; toca = toca || nuevo; todo = todo && (nuevo || !!cel.x);
+        } else if (cierra()) return true;
+      }
+      return cierra();
+    });
+  }
+  async function alternarExtra() {
+    if (T.ocupado) return;
+    const { sel, trab, quitar } = seleccionExtra();
+    if (!trab.length) { toast('Solo se marcan como jornada extra los días trabajados: primero cargue el centro de costo.', 'error'); return; }
+    const dias = quitar ? trab : trab.filter(({ o, d }) => !o.dias[d.fecha].x);
+    let observaciones = '';
+    if (!quitar) {
+      // Justificación obligatoria: se graba en las observaciones de cada día y el servidor la borra al quitar la marca.
+      const t = turnosCompletos(dias);
+      const aviso = t.length ? ` Atención: ${t.length === 1 ? `${t[0].nombre} queda` : `${t.length} operadores quedan`} con un turno entero como jornada extra; la subida y la bajada pasan a liquidar la jornada completa.` : '';
+      observaciones = await SMG.pedirTexto('Jornada extra',
+        `La justificación se graba en ${dias.length === 1 ? 'el día seleccionado' : `los ${dias.length} días seleccionados`}.${aviso}`,
+        { etiqueta: 'Observaciones', ok: t.length ? 'Marcar igual' : 'Marcar', multilinea: true, requerido: true });
+      if (!observaciones) return;
+    }
+    const fuera = quitar ? 0 : sel.length - trab.length;
+    await ejecutar(async () => {
+      refrescarFilas(await api(`${API}/extra`, 'POST', {
+        desde: T.desde, hasta: T.hasta, extra: !quitar, observaciones, dias: dias.map(({ o, d }) => ({ legajo: o.legajo, fecha: d.fecha })) }));
+    }, `${dias.length} día(s) ${quitar ? 'sin jornada extra; se borró su justificación' : 'con jornada extra'}${fuera ? ` · ${fuera} sin marcar (vacíos o no trabajados)` : ''}`);
   }
 
   // ---------------------------------------------------------------- editor con autocompletar
@@ -812,7 +878,7 @@
         <div class="field"><label>Operador</label><div class="field-val">${e(o.legajo)} · ${e(o.nombre)}</div></div>
         <div class="field"><label>Fecha</label><div class="field-val">${fFecha(d.fecha)} (${INI[d.dow]})${d.feriado ? ` · Feriado: ${e(d.feriado)}` : ''}</div></div>
         <div class="field" style="grid-column:span 2"><label>Código</label><div class="field-val">${cel ? `<b>${e(cel.c)}</b> - ${e(descCodigo(cel.c))}` : '<span class="muted">Sin cargar</span>'}
-          ${cel && cel.ct ? ' <span class="chip chip-warn">Cambio de turno</span>' : ''}${cel && cel.m ? ' <span class="chip chip-bad">Horas a mano</span>' : ''}</div></div>
+          ${cel && cel.x ? ' <span class="chip chip-accent">Jornada extra</span>' : ''}${cel && cel.ct ? ' <span class="chip chip-warn">Cambio de turno</span>' : ''}${cel && cel.m ? ' <span class="chip chip-bad">Horas a mano</span>' : ''}</div></div>
         ${cel ? `<div class="field"><label>Horas efectivas</label><input type="number" step="0.5" min="0" max="24" id="tj-d-h" value="${cel.h}" ${editable ? '' : 'disabled'}></div>
         <div class="field"><label>Horas de break</label><input type="number" step="0.5" min="0" max="24" id="tj-d-b" value="${cel.b}" ${editable ? '' : 'disabled'}></div>
         <div class="field" style="grid-column:span 2"><label>Observaciones</label><textarea id="tj-d-o" rows="2" ${editable ? '' : 'disabled'}>${e(cel.o || '')}</textarea></div>` : ''}
@@ -1057,6 +1123,7 @@
     op: null,       // /opciones
     datos: null,    // resultado procesado
     cargado: null,  // clave desde|horizonte ya cargada
+    abiertos: new Set(), // desplegados en la lista: 'cc' (proyecto) y 'cc|fecha' (detalle de una fecha)
     foto: null,          // clave cc|fecha de la «Foto del turno» abierta en el panel lateral (null = cerrado)
     fotoDatos: new Map(), // clave → { cc, f, ingresos, pe, vigencia } de cada fecha dibujada (lo usa el panel)
   };
@@ -1673,7 +1740,7 @@
     const verR = verE || verS;           // columnas de relevos: Rol | Ingresa | Sale
     const pares = verE && verS;          // solo se marca "sin par" si se ven los dos lados
     const nRel = 1 + Number(verE) + Number(verS);
-    const ancho = ` style="width:${Math.floor(76 / ([verE, verS, verP].filter(Boolean).length || 1))}%"`;
+    const ancho = ` style="width:${Math.floor(88 / ([verE, verS, verP].filter(Boolean).length || 1))}%"`;
     const vacio = (txt) => `<span class="muted tjm-vacio">${txt}</span>`;
     /* Celdas de una fila de relevo (Rol | Ingresa | Sale). */
     function celdasRelevo(r) {
@@ -1695,6 +1762,8 @@
         <div class="chip-row">${g.permanecen.map(chipPermanece).join('')}</div>`;
     }
 
+    // Proyectos y fechas arrancan plegados; se conserva lo que abrió el usuario. Al buscar a alguien se muestra todo abierto.
+    const abierto = (clave) => (M.buscar.trim() || M.abiertos.has(clave) ? ' open' : '');
     M.fotoDatos.clear();
     const html = ccs.map((cc) => {
       const lista = movs.filter((m) => m.cc === cc);
@@ -1717,7 +1786,7 @@
         if (!hayMov && !pe.length) return '';
         nFilas += 1;
         // Relevos: una fila por par (o por persona sin par / sin rol), agrupadas por rol. Permanecen: una celda por rol
-        // que abarca las filas de ese rol (un rol que solo tiene permanentes suma una fila sin movimientos). Fecha abarca todas.
+        // que abarca las filas de ese rol (un rol que solo tiene permanentes suma una fila sin movimientos).
         const rel = verR ? relevos(verE ? en : [], verS ? sa : []) : [];
         const nSinRol = rel.filter((r) => r.sinRol).length;
         const nSinPar = pares ? rel.filter((r) => !r.sinRol && !(r.ingresa && r.sale)).length : 0;
@@ -1733,8 +1802,6 @@
           propias.forEach((html, i) => internas.push({ html, grupo: i === 0 }));
         });
         if (!internas.length) internas.push({ html: `<td colspan="${nRel + Number(verP)}">${nada}</td>`, grupo: true });
-        const alto = internas.length;
-        const span = alto > 1 ? ` rowspan="${alto}"` : '';
         const aviso = [nSinPar ? `${nSinPar} sin par` : '', nSinRol ? `${nSinRol} sin rol` : ''].filter(Boolean).join(' · ');
         // Foto del turno: quedan en obra desde f hasta el próximo cambio del mismo centro de costo (sin depender de "Mostrar").
         const clave = `${cc}|${f}`;
@@ -1743,21 +1810,26 @@
         const sig = base.filter((m) => m.cc === cc && m.fecha > f).map((m) => m.fecha).sort()[0];
         const vigencia = sig ? `del ${corta(f)} al ${corta(sig)}` : `desde el ${corta(f)} en adelante`;
         M.fotoDatos.set(clave, { cc, f, ingresos, pe, vigencia });
-        const fechaTd = `<td${span}><b>${larga(f)}</b><div class="muted">${cuando}</div>
-            <div class="muted" title="Dotación: quedan en el proyecto al cierre del día (ingresan + permanecen, sin los que salen).${saDot ? ' Cruce: todos los que estuvieron ese día (dotación + los que salen).' : ''}">Dotación: <b>${dot}</b>${saDot ? ` · cruce: <b>${dot + saDot}</b>` : ''}</div>
-            ${verR || verP ? `<div class="chip-row tjm-resumen">${verE ? `<span class="chip chip-ok">${personasDe(en)} ${personasDe(en) === 1 ? 'ingresa' : 'ingresan'}</span>` : ''}${verS ? `<span class="chip chip-bad">${personasDe(sa)} ${personasDe(sa) === 1 ? 'sale' : 'salen'}</span>` : ''}${verP ? `<span class="chip chip-muted" title="Siguen en obra (ya estaban y no salen ese día)">${pe.length} ${pe.length === 1 ? 'permanece' : 'permanecen'}</span>` : ''}</div>` : ''}
-            ${aviso ? `<div class="help is-warning-text" title="Sin par: ingresa o sale alguien sin contraparte del mismo rol. Sin rol: falta elegir el rol del turno.">${aviso}</div>` : ''}
-            <button type="button" class="btn btn-sm btn-ghost tjm-foto-btn" data-foto="${e(clave)}" aria-haspopup="dialog" aria-controls="tjm-foto-panel" aria-expanded="${abierta}" title="Quiénes quedan en obra ${vigencia} (se abre en el panel lateral)">${ic('users', 'i-sm')}Foto del turno</button></td>`;
-        return `<tr class="tjm-f">${fechaTd}${internas[0].html}</tr>${internas.slice(1).map((x) => `<tr${x.grupo ? ' class="tjm-g"' : ''}>${x.html}</tr>`).join('')}`;
+        const n = (v, uno, varios) => `${v} ${v === 1 ? uno : varios}`;
+        // Renglón de la fecha (cantidades) y, al desplegarlo, el detalle por rol.
+        return `<details class="card-fold tjm-fecha" data-fold="${e(clave)}"${abierto(clave)}>
+          <summary><span class="tjm-fecha-dia"><b>${larga(f)}</b> <span class="muted">${cuando}</span></span>
+            <span class="chip-row">${verE ? `<span class="chip chip-ok">${n(personasDe(en), 'ingresa', 'ingresan')}</span>` : ''}${verS ? `<span class="chip chip-bad">${n(personasDe(sa), 'sale', 'salen')}</span>` : ''}${verP ? `<span class="chip chip-muted" title="Siguen en obra (ya estaban y no salen ese día)">${n(pe.length, 'permanece', 'permanecen')}</span>` : ''}</span>
+            <span class="muted" title="Dotación: quedan en el proyecto al cierre del día (ingresan + permanecen, sin los que salen).${saDot ? ' Cruce: todos los que estuvieron ese día (dotación + los que salen).' : ''}">Dotación: <b>${dot}</b>${saDot ? ` · cruce: <b>${dot + saDot}</b>` : ''}</span>
+            ${aviso ? `<span class="help is-warning-text" title="Sin par: ingresa o sale alguien sin contraparte del mismo rol. Sin rol: falta elegir el rol del turno.">${aviso}</span>` : ''}
+            <span class="spacer"></span>
+            <button type="button" class="btn btn-sm btn-ghost tjm-foto-btn" data-foto="${e(clave)}" aria-haspopup="dialog" aria-controls="tjm-foto-panel" aria-expanded="${abierta}" title="Quiénes quedan en obra ${vigencia} (se abre en el panel lateral)">${ic('users', 'i-sm')}Foto del turno</button>
+            ${ic('chevron-down', 'i-sm fold-ico')}</summary>
+          <div class="table-scroll"><table class="tbl tbl-static tbl-auto"><thead><tr>${verR ? '<th style="width:12%">Rol</th>' : ''}${verE ? `<th${ancho}>Ingresa</th>` : ''}${verS ? `<th${ancho}>Sale${pares ? ' (reemplazado)' : ''}</th>` : ''}${verP ? `<th${ancho}>Permanecen</th>` : ''}</tr></thead>
+          <tbody>${internas.map((x) => `<tr${x.grupo ? ' class="tjm-g"' : ''}>${x.html}</tr>`).join('')}</tbody></table></div></details>`;
       }).join('');
       if (!nFilas) return '';
-      return `<details class="card card-fold" open>
+      return `<details class="card card-fold" data-fold="${e(cc)}"${abierto(cc)}>
         <summary class="card-head" style="padding-bottom: 12px"><span class="chip-row"><i class="swatch" style="--cell:${e(colorCC(cc))}"></i>
           <b>${e(cc)} - ${e(nombreCC(cc))}</b>
           ${verE ? `<span class="chip chip-ok">${nE} ingresan</span>` : ''}${verS ? `<span class="chip chip-bad">${nS} salen</span>` : ''}
-          <span class="muted">${fechas.length} ${fechas.length === 1 ? 'fecha' : 'fechas'} de cambio</span></span>${ic('chevron-down', 'i-sm fold-ico')}</summary>
-        <div class="table-scroll"><table class="tbl tbl-static tbl-auto"><thead><tr><th style="width:130px">Fecha</th>${verR ? '<th style="width:12%">Rol</th>' : ''}${verE ? `<th${ancho}>Ingresa</th>` : ''}${verS ? `<th${ancho}>Sale${pares ? ' (reemplazado)' : ''}</th>` : ''}${verP ? `<th${ancho}>Permanecen</th>` : ''}</tr></thead>
-        <tbody>${filas}</tbody></table></div></details>`;
+          <span class="muted">${nFilas} ${nFilas === 1 ? 'fecha' : 'fechas'} de cambio</span></span>${ic('chevron-down', 'i-sm fold-ico')}</summary>
+        ${filas}</details>`;
     }).join('');
     cuerpo().innerHTML = html || `<section class="card"><div class="empty-state">No hay datos entre el ${corta(M.desde)} y el ${corta(M.datos.limite)} con estos filtros.</div></section>`;
     pintarFotoPanel(); // el panel lateral abierto refleja los datos nuevos (p. ej. tras elegir un rol)
@@ -1957,8 +2029,15 @@
       // Foto del turno: se abre en el panel lateral derecho (otro clic en la misma fecha lo cierra).
       const b = ev.target.closest('.tjm-foto-btn');
       if (!b) return;
+      ev.preventDefault(); // el botón está en el renglón de la fecha: no lo despliega
       if (M.foto === b.dataset.foto) cerrarFoto(); else abrirFoto(b.dataset.foto);
     });
+    // toggle no burbujea: se escucha en captura. Durante una búsqueda está todo abierto y no cuenta como elección.
+    $('tjm-cuerpo').addEventListener('toggle', (ev) => {
+      const d = ev.target; const clave = d.dataset && d.dataset.fold;
+      if (!clave || !d.isConnected || M.buscar.trim()) return;
+      if (d.open) M.abiertos.add(clave); else M.abiertos.delete(clave);
+    }, true);
   }
 
   /* Cambia de pestaña sin recargar la grilla (abrir=true la vuelve a pedir al servidor). */

@@ -14,6 +14,19 @@ Horas (valores en tarja_config, editables):
   · Un estado con cuenta_como_trabajado (p. ej. Viaje) cuenta como día del turno y suma jornada.
 - Régimen Diario: todos los días trabajados suman la jornada normal.
 Los días con editado_manual conservan sus horas en cada recálculo.
+
+Jornada extra (es_extra): marca de un día trabajado fuera del régimen (adelanto de subida, corte del descanso,
+extensión del turno, viaje puntual a otro centro de costo durante el descanso; en régimen Diario, sábados, domingos y
+feriados). Es una marca aparte del código del día: no cambia el centro de costo ni las horas, se cuenta en los totales
+(«Jornadas extra») y viaja al Excel. Solo se marca sobre un día trabajado (centro de costo o estado con
+cuenta_como_trabajado).
+  · Un tramo de días trabajados seguidos que es todo jornada extra (viaje suelto durante el descanso) no tiene cambio
+    de turno: cada día liquida la jornada completa, porque el operador va a trabajar, no a cumplir la subida/bajada
+    del régimen.
+  · Si los días extra están pegados a un turno normal (adelanto de la subida), el tramo es un solo turno: la subida y
+    la bajada siguen siendo cambio de turno y suman la media jornada, como siempre.
+  · Al marcar se exige una justificación, que se graba en las observaciones del día. Al quitar la marca (o si el día deja
+    de ser trabajado) esa justificación se borra y vuelve la observación que el día tenía antes (obs_previa).
 """
 import io
 import json
@@ -30,12 +43,14 @@ REGIMENES = ("Rotativo", "Diario")
 CATEGORIAS = ("DESCANSO", "VACACIONES", "AUSENCIA", "OTRO")
 ZONA_AR = timezone(timedelta(hours=-3))  # Argentina no usa horario de verano; el servidor de Render está en UTC.
 MAX_CAMBIOS = 20000
+MAX_MOTIVO = 500  # justificación de la jornada extra
 MAX_DIAS_PERIODO = 186  # hasta ~6 meses en pantalla
 
 # Colores de los días trabajados: uno por centro de costo (id % len). Lo usan la pantalla y el Excel.
 PALETA_OBRAS = ["#cfe3fb", "#d6f0dd", "#fde9c4", "#e4dcf7", "#cdeff0", "#fbd9e6",
                 "#e2ecc4", "#f7dcc9", "#d7e0f5", "#d2ecea", "#f2e6b8", "#e8d6ef"]
 COLOR_CAMBIO_TURNO = "#d97706"
+COLOR_EXTRA = "#7c3aed"  # jornada extra: recuadro en la pantalla y en el Excel
 
 CODIGOS_INICIALES = (
     # codigo, descripcion, color, categoria, cuenta_como_trabajado
@@ -96,7 +111,9 @@ DDL = (
         horas_break REAL NOT NULL DEFAULT 0,
         es_cambio_turno INTEGER NOT NULL DEFAULT 0 CHECK (es_cambio_turno IN (0, 1)),
         editado_manual INTEGER NOT NULL DEFAULT 0 CHECK (editado_manual IN (0, 1)),
+        es_extra INTEGER NOT NULL DEFAULT 0 CHECK (es_extra IN (0, 1)),
         observaciones TEXT,
+        obs_previa TEXT,
         creado_por TEXT NOT NULL, creado_en TEXT NOT NULL,
         actualizado_por TEXT, actualizado_en TEXT,
         UNIQUE (legajo, fecha),
@@ -168,6 +185,13 @@ def migrar(conn):
     cols = {f[1] for f in conn.execute("PRAGMA table_info(personal)").fetchall()}
     if "regimen_turno" not in cols:
         conn.execute("ALTER TABLE personal ADD COLUMN regimen_turno TEXT DEFAULT 'Rotativo'")
+    cols_reg = {f[1] for f in conn.execute("PRAGMA table_info(tarja_registros)").fetchall()}
+    if "es_extra" not in cols_reg:  # jornada extra: bases ya creadas (sin el CHECK del DDL, que ALTER TABLE no admite)
+        conn.execute("ALTER TABLE tarja_registros ADD COLUMN es_extra INTEGER NOT NULL DEFAULT 0")
+    if "obs_previa" not in cols_reg:  # observación anterior a la justificación de la jornada extra
+        conn.execute("ALTER TABLE tarja_registros ADD COLUMN obs_previa TEXT")
+        # Las extras marcadas antes de pedir justificación conservan su observación al quitar la marca.
+        conn.execute("UPDATE tarja_registros SET obs_previa = observaciones WHERE es_extra = 1")
     ahora = _ahora()
     for orden, (codigo, desc, color, cat, trab) in enumerate(CODIGOS_INICIALES, 1):
         conn.execute("""INSERT OR IGNORE INTO tarja_codigos_estado
@@ -286,13 +310,28 @@ def calcular_dias(registros, regimen, cfg, codigos):
         c = codigos.get(r["codigo_estado_id"])
         return bool(c and c["cuenta_como_trabajado"])
 
+    def tramo_todo_extra(r):
+        """True si el tramo de días trabajados seguidos que contiene a `r` es íntegramente jornada extra: entonces no
+        hay subida ni bajada que descontar y cada día liquida la jornada completa."""
+        d = date.fromisoformat(r["fecha"])
+        for paso in (-1, 1):
+            actual = d
+            while True:
+                v = por_fecha.get(actual.isoformat())
+                if v is None or not trabajado(v):
+                    break
+                if not v.get("es_extra"):
+                    return False
+                actual += timedelta(days=paso)
+        return True
+
     salida = {}
     for r in registros:
         if not trabajado(r):
             ct, hef, hbr = 0, 0.0, 0.0
         else:
             ct = 0
-            if regimen == "Rotativo":
+            if regimen == "Rotativo" and not tramo_todo_extra(r):
                 d = date.fromisoformat(r["fecha"])
                 ant = por_fecha.get((d - timedelta(days=1)).isoformat())
                 sig = por_fecha.get((d + timedelta(days=1)).isoformat())
@@ -316,7 +355,7 @@ def recalcular_legajo(conn, legajo, cfg=None, codigos=None):
     p = _fila(conn, "SELECT COALESCE(regimen_turno, 'Rotativo') AS regimen FROM personal WHERE legajo = ?", (legajo,))
     regimen = p["regimen"] if p else "Rotativo"
     regs = _filas(conn, """SELECT id, fecha, centro_costo_id, codigo_estado_id, horas_efectivas, horas_break,
-        es_cambio_turno, editado_manual FROM tarja_registros WHERE legajo = ? ORDER BY fecha""", (legajo,))
+        es_cambio_turno, editado_manual, es_extra FROM tarja_registros WHERE legajo = ? ORDER BY fecha""", (legajo,))
     calc = calcular_dias(regs, regimen, cfg, codigos)
     cambios = []
     for r in regs:
@@ -402,7 +441,7 @@ def grilla(conn, desde, hasta, legajos=None):
     regs, hoy_regs, ultimos = [], {}, {}
     if lista:
         regs = _filas(conn, f"""SELECT legajo, fecha, centro_costo_id, codigo_estado_id, horas_efectivas, horas_break,
-            es_cambio_turno, editado_manual, observaciones FROM tarja_registros
+            es_cambio_turno, editado_manual, es_extra, observaciones FROM tarja_registros
             WHERE fecha BETWEEN ? AND ? AND legajo IN ({marcas})""", [desde.isoformat(), hasta.isoformat()] + lista)
         hoy_regs = {f["legajo"]: f for f in _filas(conn, f"""SELECT legajo, centro_costo_id, codigo_estado_id FROM tarja_registros
             WHERE fecha = ? AND legajo IN ({marcas})""", [h] + lista)}
@@ -415,10 +454,13 @@ def grilla(conn, desde, hasta, legajos=None):
 
     salida = []
     for o in ops:
-        dias, tot = {}, {"trabajados": 0, "cambios_turno": 0, "descansos": 0, "vacaciones": 0, "ausencias": 0,
-                         "horas_efectivas": 0.0, "horas_break": 0.0}
+        dias, tot = {}, {"trabajados": 0, "extras": 0, "cambios_turno": 0, "descansos": 0, "vacaciones": 0,
+                         "ausencias": 0, "horas_efectivas": 0.0, "horas_break": 0.0}
         for r in por_legajo.get(o["legajo"], []):
             cel = {"h": r["horas_efectivas"], "b": r["horas_break"], "ct": r["es_cambio_turno"], "m": r["editado_manual"]}
+            if r["es_extra"]:
+                cel["x"] = 1
+                tot["extras"] += 1
             if r["observaciones"]:
                 cel["o"] = r["observaciones"]
             if r["centro_costo_id"] is not None:
@@ -548,8 +590,14 @@ def guardar_celdas(conn, cambios, usuario, periodo=None):
         if act:
             # Las horas cargadas a mano se conservan si el día sigue siendo trabajado (p. ej. 209 → 210).
             manual = act["editado_manual"] if (trab(cc, est) and trab(act["centro_costo_id"], act["codigo_estado_id"])) else 0
+            # La jornada extra se conserva mientras el día siga siendo trabajado (p. ej. 209 → 210); si pasa a descanso
+            # o ausencia se cae, porque entonces ya no hay jornada que sea extra.
+            extra = act["es_extra"] if trab(cc, est) else 0
+            # Si se cae la marca, se va también su justificación y vuelve la observación anterior.
+            obs, previa = (act["obs_previa"], None) if act["es_extra"] and not extra else (act["observaciones"], act["obs_previa"])
             conn.execute("""UPDATE tarja_registros SET centro_costo_id = ?, codigo_estado_id = ?, editado_manual = ?,
-                actualizado_por = ?, actualizado_en = ? WHERE id = ?""", (cc, est, manual, usuario, ahora, act["id"]))
+                es_extra = ?, observaciones = ?, obs_previa = ?, actualizado_por = ?, actualizado_en = ? WHERE id = ?""",
+                         (cc, est, manual, extra, obs, previa, usuario, ahora, act["id"]))
             historial_evento(conn, legajo, fecha, "MODIFICAR", {"codigo": ant_txt}, {"codigo": txt}, usuario)
         else:
             conn.execute("""INSERT INTO tarja_registros (legajo, fecha, centro_costo_id, codigo_estado_id, creado_por, creado_en,
@@ -561,6 +609,88 @@ def guardar_celdas(conn, cambios, usuario, periodo=None):
     for lg in afectados:
         recalcular_legajo(conn, lg, cfg, codigos)
     resultado = {"guardadas": n}
+    if periodo:
+        resultado["operadores"] = grilla(conn, *periodo, sorted(afectados))["operadores"] if afectados else []
+    return resultado
+
+
+def marcar_extra(conn, datos, usuario, periodo=None):
+    """Marca o quita «jornada extra» en días ya cargados.
+
+    datos: {"dias": [{"legajo": "351", "fecha": "2026-12-02"}, ...], "extra": true|false, "observaciones": "..."}
+    (+ desde/hasta o anio/mes para que la respuesta traiga las filas actualizadas). observaciones es la justificación:
+    obligatoria al marcar, se graba en cada día y se borra al quitar la marca. Acepta varios días en una sola llamada: la pantalla manda el rango
+    completo (p. ej. los 7 días de adelanto de subida) en un solo pedido.
+
+    No toca el centro de costo; las horas se recalculan (ver calcular_dias).
+    """
+    datos = datos or {}
+    dias = datos.get("dias")
+    if not isinstance(dias, list) or not dias:
+        _err("DATOS", "No hay días para marcar")
+    if len(dias) > MAX_CAMBIOS:
+        _err("DATOS", f"Demasiados días en una sola operación (máximo {MAX_CAMBIOS})")
+    extra = 0 if datos.get("extra") in (False, 0, "0", "false", "False") else 1
+    motivo = _texto(datos.get("observaciones"))
+    if extra and not motivo:
+        _err("VALIDACION", "Ingrese la justificación de la jornada extra (Observaciones)")
+    if len(motivo) > MAX_MOTIVO:
+        _err("VALIDACION", f"La justificación no puede superar {MAX_MOTIVO} caracteres")
+    codigos = _codigos(conn)
+
+    claves, invalidas = [], []
+    for d in dias:
+        legajo, fecha_txt = _texto((d or {}).get("legajo")), _texto((d or {}).get("fecha"))
+        try:
+            if not legajo:
+                raise ValueError("falta el legajo")
+            claves.append((legajo, date.fromisoformat(fecha_txt[:10]).isoformat()))
+        except ValueError as exc:
+            invalidas.append(f"Legajo {legajo or '?'} · {fecha_txt or '?'}: {exc}")
+    if invalidas:
+        _err("VALIDACION", f"Se rechazó la operación: {len(invalidas)} día(s) inválido(s). {invalidas[0]}", invalidas[:50])
+    claves = list(dict.fromkeys(claves))
+
+    actuales = {}
+    for i in range(0, len(claves), 400):
+        parte = claves[i:i + 400]
+        cond = " OR ".join("(legajo = ? AND fecha = ?)" for _ in parte)
+        for f in _filas(conn, f"""SELECT id, legajo, fecha, centro_costo_id, codigo_estado_id, es_extra, observaciones, obs_previa
+            FROM tarja_registros WHERE {cond}""", [x for k in parte for x in k]):
+            actuales[(f["legajo"], f["fecha"])] = f
+
+    ahora, afectados, omitidos, n = _ahora(), set(), [], 0
+    for legajo, fecha in claves:
+        act = actuales.get((legajo, fecha))
+        if not act:
+            omitidos.append(f"Legajo {legajo} · {_fecha_txt(fecha)}: el día no está cargado")
+            continue
+        trabajado = act["centro_costo_id"] is not None or bool((codigos.get(act["codigo_estado_id"]) or {}).get("cuenta_como_trabajado"))
+        if extra and not trabajado:
+            omitidos.append(f"Legajo {legajo} · {_fecha_txt(fecha)}: solo se marcan como extra los días trabajados")
+            continue
+        if act["es_extra"] == extra:
+            continue
+        if extra:
+            previa = act["observaciones"]
+            obs = f"{previa} · {motivo}" if previa else motivo
+        else:
+            obs, previa = act["obs_previa"], None
+        conn.execute("""UPDATE tarja_registros SET es_extra = ?, observaciones = ?, obs_previa = ?, actualizado_por = ?,
+            actualizado_en = ? WHERE id = ?""", (extra, obs, previa, usuario, ahora, act["id"]))
+        historial_evento(conn, legajo, fecha, "EXTRA_MARCAR" if extra else "EXTRA_QUITAR",
+                         {"es_extra": act["es_extra"], "observaciones": act["observaciones"]},
+                         {"es_extra": extra, "observaciones": obs}, usuario)
+        afectados.add(legajo)
+        n += 1
+
+    if afectados:  # la marca cambia el cambio de turno y las horas del tramo (ver calcular_dias)
+        cfg = config(conn)
+        for lg in afectados:
+            recalcular_legajo(conn, lg, cfg, codigos)
+    resultado = {"marcadas": n, "extra": extra}
+    if omitidos:
+        resultado["omitidos"] = omitidos[:50]
     if periodo:
         resultado["operadores"] = grilla(conn, *periodo, sorted(afectados))["operadores"] if afectados else []
     return resultado
@@ -798,6 +928,7 @@ def exportar_excel(conn, desde, hasta, legajos=None):
     fino = Side(style="thin", color="9FB3C8")
     borde = Border(left=fino, right=fino, top=fino, bottom=fino)
     borde_ct = Border(left=fino, right=fino, top=fino, bottom=Side(style="thick", color=COLOR_CAMBIO_TURNO[1:]))
+    lado_extra = Side(style="medium", color=COLOR_EXTRA[1:])
     cab = PatternFill("solid", fgColor="DCE8F7")
     finde = PatternFill("solid", fgColor="EEF2F7")
     feriado = PatternFill("solid", fgColor="F5D0FE")
@@ -812,7 +943,7 @@ def exportar_excel(conn, desde, hasta, legajos=None):
     ws["A1"].font = Font(bold=True, size=14)
     ws.append([f"Exportado {_ahora()} · {len(ops)} operadores" + (" (filtrado en pantalla)" if legajos is not None else "")])
     ws.append([])
-    tot_cols = ["Días trab.", "Cambios turno", "Descansos", "Vacaciones", "Ausencias", "Hs efectivas", "Hs break"]
+    tot_cols = ["Días trab.", "Jornadas extra", "Cambios turno", "Descansos", "Vacaciones", "Ausencias", "Hs efectivas", "Hs break"]
     # El primer día y cada día 1 llevan el mes (20/10 … 1/11 …), porque el período puede abarcar varios meses.
     cab1 = ["Legajo", "Apellido y Nombre", "Obra", "Régimen"] + [
         f"{d['dia']}/{d['mes']}" if (j == 0 or d["dia"] == 1) else d["dia"] for j, d in enumerate(g["dias"])] + tot_cols
@@ -832,7 +963,8 @@ def exportar_excel(conn, desde, hasta, legajos=None):
         for d in g["dias"]:
             cel = o["dias"].get(d["fecha"])
             valores.append((int(cel["c"]) if not cel.get("e") else cel["c"]) if cel else None)
-        valores += [t["trabajados"], t["cambios_turno"], t["descansos"], t["vacaciones"], t["ausencias"], t["horas_efectivas"], t["horas_break"]]
+        valores += [t["trabajados"], t["extras"], t["cambios_turno"], t["descansos"], t["vacaciones"], t["ausencias"],
+                    t["horas_efectivas"], t["horas_break"]]
         ws.append(valores)
         fila = ws.max_row
         for i in range(1, len(valores) + 1):
@@ -850,7 +982,11 @@ def exportar_excel(conn, desde, hasta, legajos=None):
             else:
                 color = color_obra(int(cel["c"]))
             c.fill = fill(color)
-            if cel["ct"]:
+            if cel.get("x"):  # jornada extra: recuadro violeta (conserva el borde inferior del cambio de turno)
+                c.border = Border(left=lado_extra, right=lado_extra, top=lado_extra,
+                                  bottom=borde_ct.bottom if cel["ct"] else lado_extra)
+                c.font = negrita
+            elif cel["ct"]:
                 c.border = borde_ct
     ws.freeze_panes = ws.cell(6, 5)
     ws.column_dimensions["A"].width = 9
@@ -868,19 +1004,20 @@ def exportar_excel(conn, desde, hasta, legajos=None):
         ws.append([c["codigo"], c["descripcion"]])
         ws.cell(ws.max_row, 1).fill = fill(c["color"])
     ws.append(["", "Borde inferior naranja = día de cambio de turno (subida / bajada)"])
+    ws.append(["", "Recuadro violeta = jornada extra (día trabajado fuera del régimen)"])
 
     ws2 = wb.create_sheet("Totales por operador")
     ws2.append([titulo])
     ws2["A1"].font = Font(bold=True, size=14)
     ws2.append([])
     ws2.append(["Legajo", "Apellido y Nombre", "Régimen", "Obra (hoy)"] + tot_cols)
-    for i in range(1, 12):
+    for i in range(1, 5 + len(tot_cols)):
         ws2.cell(3, i).font, ws2.cell(3, i).fill, ws2.cell(3, i).border = negrita, cab, borde
     for o in ops:
         t = o["totales"]
-        ws2.append([o["legajo"], o["nombre"], o["regimen"], o["obra"]["texto"], t["trabajados"], t["cambios_turno"], t["descansos"],
-                    t["vacaciones"], t["ausencias"], t["horas_efectivas"], t["horas_break"]])
-    for col, ancho in zip("ABCDEFGHIJK", (9, 32, 10, 40, 11, 13, 11, 11, 11, 13, 11)):
+        ws2.append([o["legajo"], o["nombre"], o["regimen"], o["obra"]["texto"], t["trabajados"], t["extras"],
+                    t["cambios_turno"], t["descansos"], t["vacaciones"], t["ausencias"], t["horas_efectivas"], t["horas_break"]])
+    for col, ancho in zip("ABCDEFGHIJKL", (9, 32, 10, 40, 11, 14, 13, 11, 11, 11, 13, 11)):
         ws2.column_dimensions[col].width = ancho
 
     ws3 = wb.create_sheet("Por centro de costo")

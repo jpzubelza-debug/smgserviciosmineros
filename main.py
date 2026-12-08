@@ -19131,6 +19131,15 @@ async def tarja_registro(request: Request):
     return _tarja_ejecutar(lambda conn: tarja.editar_registro(conn, datos, perfil["usuario"], tarja.rango_de(datos)))
 
 
+@app.post(TARJA_API + "/extra")
+async def tarja_extra(request: Request):
+    """Marca o quita «jornada extra» en días ya cargados: trabajo fuera del régimen (adelanto de subida, corte del
+    descanso, extensión del turno, viaje puntual durante el descanso; en Diario, sábados, domingos y feriados)."""
+    perfil = _tarja_requiere(request, "cargar")
+    datos = await _am_json(request)
+    return _tarja_ejecutar(lambda conn: tarja.marcar_extra(conn, datos, perfil["usuario"], tarja.rango_de(datos)))
+
+
 @app.get(TARJA_API + "/historial")
 def tarja_historial(request: Request, legajo: str, fecha: str = ""):
     _tarja_requiere(request, "consultar")

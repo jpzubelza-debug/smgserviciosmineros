@@ -338,6 +338,8 @@ class DotacionTests(unittest.TestCase):
             pag.press("#tjm-desde", "Enter")
             pag.select_option("#tjm-reg", "")
             btn = f".tjm-foto-btn[data-foto='{CC}|{FI}']"
+            pag.wait_for_selector(btn, state="attached")
+            pag.click(f"details[data-fold='{CC}'] > summary")  # los proyectos arrancan plegados
             pag.wait_for_selector(btn)
             for cerrar in ("Escape", "#tjm-foto-scrim", "#tjm-foto-x", "#tjm-foto-cerrar"):
                 pag.click(btn)
