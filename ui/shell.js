@@ -159,8 +159,24 @@
       { k: "seguimiento_cliente", l: "Seguimiento de cliente", href: "/operaciones#seguimiento", i: "briefcase", alias: ["certificados"] },
       { k: "actas_medicion", l: "Actas de medición", href: "/operaciones#actas", i: "ruler" },
     ] },
+    { seccion: "Obras", items: [   // la vista del Supervisor de obra, con todas las obras (solo administrador)
+      { k: "obra_panel", l: "Vista de obra", href: "/operaciones/obras#panel", i: "hard-hat", admin: true },
+      { k: "obra_rendimiento", l: "Rendimiento", href: "/operaciones/obras#rendimiento", i: "truck", admin: true },
+      { k: "obra_indicadores", l: "Indicadores", href: "/operaciones/obras#indicadores", i: "bar-chart", admin: true },
+    ] },
     { seccion: "Configuración", items: [
       { k: "centros_costos", l: "Centros de costos", href: "/operaciones#centros", i: "landmark" },
+    ] },
+  ];
+  // Supervisor de obra: reemplaza el menú de Operaciones (misma ruta, página propia: supervisor_obra.html).
+  const NAV_SUPERVISOR_OBRA = [
+    { seccion: "Mis obras", items: [
+      { k: "dashboard", l: "Panel de obra", href: "/operaciones#panel", i: "dashboard" },
+      { k: "carga_partes_diarios", l: "Partes diarios", href: "/operaciones#partes", i: "clipboard-list" },
+      { k: "actas_medicion", l: "Actas de medición", href: "/operaciones#actas", i: "ruler" },
+      { k: "combustible", l: "Combustible", href: "/operaciones#combustible", i: "fuel" },
+      { k: "rendimiento", l: "Rendimiento", href: "/operaciones#rendimiento", i: "truck" },
+      { k: "indicadores", l: "Indicadores", href: "/operaciones#indicadores", i: "bar-chart" },
     ] },
   ];
   const NAV_MANTENIMIENTO = [
@@ -226,6 +242,14 @@
     { k: "facturacion", l: "Facturación", i: "receipt", nav: NAV_FACTURACION, adminTodo: true, sinPaneles: true },
     { k: "administracion", l: "Administración", i: "settings", nav: NAV_ADMINISTRACION, adminTodo: true, sinPaneles: true },
   ];
+
+  if (document.documentElement.dataset.rol === "supervisor-obra") {
+    const base = "/operaciones/obras";
+    MODULOS.find((m) => m.k === "operaciones").nav = !location.pathname.startsWith(base) ? NAV_SUPERVISOR_OBRA : [   // el administrador entra por su propia ruta
+      { seccion: "Vista de obra", items: NAV_SUPERVISOR_OBRA[0].items.map((it) => ({ ...it, href: it.href.replace("/operaciones", base), admin: true })) },
+      { seccion: "Operaciones", items: [{ k: "volver", l: "Volver a Operaciones", href: "/operaciones#panel", i: "left", admin: true }] },
+    ];
+  }
 
   // ---------------------------------------------------------------- utilidades
   const $ = (s, r = document) => r.querySelector(s);
@@ -572,6 +596,7 @@
     return ((me.paneles && me.paneles[modulo]) || []).map((p) => String(p).toLowerCase()).includes(String(panel).toLowerCase());
   }
   function puedeItem(me, it, modulo) {
+    if (it.admin) return !me || String(me.tipo_usuario || "").toUpperCase() === "ADMINISTRADOR";
     if (!puedePanel(me, it.panel || it.k, modulo)) return false;
     return !it.tipos || !me || me.es_desarrollador || it.tipos.includes(String(me.tipo_usuario || "").toUpperCase());
   }
@@ -747,7 +772,8 @@
     usuario.then((me) => {
       if (!me || !me.autenticado) return;
       meCache = me;
-      aplicarPermisos();
+      if (String(me.tipo_usuario || "").toUpperCase() === "SUPERVISOR_OBRA") moduloDe("operaciones").nav = NAV_SUPERVISOR_OBRA;   // también desde los otros módulos
+      pintarNav();
       const cfg = document.getElementById("sb-config");
       if (cfg) cfg.hidden = !tieneAdministracion(me);
       const nombre = String(me.nombre_apellido || me.correo || "Usuario").trim();

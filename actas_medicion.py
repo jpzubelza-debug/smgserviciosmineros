@@ -13,8 +13,8 @@ El mínimo y el objetivo son referencias de gestión: marcan el cumplimiento de 
 El centro de costos del parte sale de Obra/Proyecto ("209 - MANTENIMIENTO DE CAMINO SSR"); los partes históricos con texto
 libre no tienen centro y solo cuentan en equipos sin centro de costos elegido.
 
-La cantidad de cada equipo es la suma de su columna de cantidad en los partes del período; la de cada ítem de la OC
-es la suma de sus equipos. Un acta nueva copia equipos, ítems y columnas de la última acta de la misma OC.
+La cantidad de cada equipo es la suma de su columna de cantidad en los partes CONTROLADOS del período; los pendientes de
+control se listan y se informan aparte (total_pendiente), sin sumar. La de cada ítem de la OC es la suma de sus equipos. Un acta nueva copia equipos, ítems y columnas de la última acta de la misma OC.
 
 Estados: BORRADOR (se calcula en vivo) -> CERRADA (guarda el resultado; se puede precargar el certificado)
 -> ANULADA. Una cerrada sin certificado vigente puede reabrirse.
@@ -326,8 +326,26 @@ def _cc_de_parte(p, centros):
     return None
 
 
-def _partes_periodo(conn, desde, hasta, cis=None, cc=None):
-    """Partes con fecha dentro del período (acepta fechas ISO o dd/mm/aaaa). cis: lista de CI o None (todos). cc: solo ese centro de costos."""
+def controlado(parte):
+    """Un parte está controlado cuando alguien lo marcó en Partes diarios (columna control)."""
+    return _texto(parte.get("control")) != ""
+
+
+def filtro_ccs(conn, ccs, alias=""):
+    """Condición SQL «el parte es de uno de estos centros de costos», con el mismo criterio que _cc_de_parte."""
+    centros = _centros(conn)
+    conn.create_function("cc_parte", 3, lambda c, o, p: _cc_de_parte({"centro_costo_id": c, "obra": o, "proyecto": p}, centros))
+    a = f"{alias}." if alias else ""
+    ccs = sorted({int(c) for c in ccs})
+    if not ccs:
+        return "0", []
+    tiene = any(f[1] == "centro_costo_id" for f in conn.execute(f"PRAGMA table_info({TABLA_PARTES})"))  # solo en algunas bases
+    return f"cc_parte({a + 'centro_costo_id' if tiene else 'NULL'}, {a}obra, {a}proyecto) IN ({','.join('?' for _ in ccs)})", ccs
+
+
+def _partes_periodo(conn, desde, hasta, cis=None, cc=None, ccs=None):
+    """Partes con fecha dentro del período (acepta fechas ISO o dd/mm/aaaa). cis: lista de CI o None (todos). cc: solo ese centro de costos.
+    ccs: solo esos centros (alcance de un supervisor de obra); vacío = ninguno."""
     d0, d1 = parse_fecha(desde), parse_fecha(hasta)
     sql = (f'SELECT * FROM {TABLA_PARTES} WHERE TRIM(COALESCE({CAMPO_EQUIPO}, "")) <> "" '
            f"AND (({CAMPO_FECHA} >= ? AND {CAMPO_FECHA} <= ?) OR {CAMPO_FECHA} NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*')")
@@ -339,6 +357,10 @@ def _partes_periodo(conn, desde, hasta, cis=None, cc=None):
             condicion += " OR CAST(centro_costo_id AS INTEGER) = ?"
             params.append(cc)
         sql += f" AND ({condicion})"
+    if ccs is not None:
+        condicion, valores = filtro_ccs(conn, ccs)
+        sql += f" AND {condicion}"
+        params += valores
     filas = []
     if cis is None:
         filas = _filas(conn, sql, params)
@@ -450,14 +472,15 @@ ESTADOS_META = {"BAJO_MINIMO": "Bajo el mínimo", "BAJO_OBJETIVO": "Sobre el mí
                 "CUMPLE_MINIMO": "Cumple el mínimo", "OBJETIVO": "Alcanzó el objetivo"}
 
 
-def calcular(conn, a, equipos, metas=None):
-    """Resultado del acta desde los partes diarios. No escribe nada. metas: [{item_oc_cliente_id, minimo, objetivo}]."""
+def calcular(conn, a, equipos, metas=None, ccs=None):
+    """Resultado del acta desde los partes diarios. No escribe nada. metas: [{item_oc_cliente_id, minimo, objetivo}].
+    Solo los partes controlados suman cantidad. ccs: limita los partes a esos centros de costos."""
     campos = _campos_validos(conn)
     columnas = [c for c in a["columnas"] if c in campos]
     items = _items_oc(conn, a["orden_compra_cliente_id"])
     desc = _descripcion_equipos(conn)
     centros = _centros(conn)
-    partes = _partes_periodo(conn, a["periodo_desde"], a["periodo_hasta"], [e["ci"] for e in equipos])
+    partes = _partes_periodo(conn, a["periodo_desde"], a["periodo_hasta"], [e["ci"] for e in equipos], ccs=ccs)
     por_ci = {}
     for p in partes:
         por_ci.setdefault(p["_ci"], []).append(p)
@@ -472,28 +495,35 @@ def calcular(conn, a, equipos, metas=None):
         cc = e.get("centro_costo_id")
         campo = e.get("campo_cantidad") or a["campo_cantidad"]
         lista = partes_de(e)
-        filas, total, totales = [], 0.0, {c: 0.0 for c in columnas if c in SUMABLES}
+        filas, total, pendiente, n_pend, totales = [], 0.0, 0.0, 0, {c: 0.0 for c in columnas if c in SUMABLES}
         vistos, duplicados = {}, []
         for p in lista:
             cantidad = num(p.get(campo)) or 0.0
-            total += cantidad
-            for c in totales:
-                totales[c] += num(p.get(c)) or 0.0
+            ok = controlado(p)
+            if ok:
+                total += cantidad
+                for c in totales:
+                    totales[c] += num(p.get(c)) or 0.0
+            else:
+                pendiente += cantidad
+                n_pend += 1
             clave = (p["_fecha"], _texto(p.get("turno")).upper())
             if clave in vistos:
                 duplicados.append(p["_fecha"])
             vistos[clave] = True
-            filas.append({"id": p["id"], "fecha": p["_fecha"], "valores": {c: p.get(c) for c in columnas}, "cantidad": _r(cantidad)})
+            filas.append({"id": p["id"], "fecha": p["_fecha"], "valores": {c: p.get(c) for c in columnas}, "cantidad": _r(cantidad), "controlado": ok})
         item = items.get(e.get("item_oc_cliente_id"))
         salida_eq.append({
             "ci": ci, "descripcion": desc.get(ci, ""), "campo_cantidad": campo, "etiqueta_cantidad": _etiqueta(campo),
             "centro_costo_id": cc, "centro_costo": _cc_txt(centros, cc),
             "item_oc_cliente_id": item["id"] if item else None,
             "item_oc": f"{item['numero']} · {item['descripcion'] or ''}".strip() if item else None,
-            "partes": filas, "total": _r(total), "totales": {c: _r(v) for c, v in totales.items()},
+            "partes": filas, "partes_pendientes": n_pend, "total_pendiente": _r(pendiente), "total": _r(total), "totales": {c: _r(v) for c, v in totales.items()},
         })
         if not lista:
             avisos.append(f"{ci}: sin partes en el período" + (f" en el centro de costos {cc}." if cc is not None else "."))
+        if n_pend:
+            avisos.append(f"{ci}: {n_pend} de {len(lista)} partes sin controlar ({_r(pendiente, 2):g} {_etiqueta(campo)}); no suman hasta controlarlos.")
         if not item:
             avisos.append(f"{ci}: no tiene ítem de la OC; su cantidad no se certifica.")
         if duplicados:
@@ -520,6 +550,7 @@ def calcular(conn, a, equipos, metas=None):
         "indicadores": _indicadores(campos, [(e["ci"].upper(), desc.get(e["ci"].upper(), ""), partes_de(e))
                                              for e in equipos]),
         "total_partes": sum(len(e["partes"]) for e in salida_eq),
+        "partes_pendientes": sum(e["partes_pendientes"] for e in salida_eq),
         "total_importe": _r(sum(x["importe"] or 0 for x in lineas), 2),
         "kpi": {"items_con_meta": sum(1 for x in lineas if x["estado_meta"]),
                 "bajo_minimo": sum(1 for x in lineas if x["estado_meta"] == "BAJO_MINIMO"),
@@ -884,6 +915,10 @@ def anular(conn, acta_id, motivo, usuario):
 # ============================================================================
 # Excel
 # ============================================================================
+def leyenda_preliminar(pendientes, partes):
+    return f"PRELIMINAR: {pendientes} de {partes} partes aún sin controlar"
+
+
 def exportar_excel(conn, acta_id):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -903,6 +938,8 @@ def exportar_excel(conn, acta_id):
     def encabezado(ws, titulo):
         ws.append([f"ACTA DE MEDICIÓN N° {a['numero']}" + (" (ANULADA)" if a["estado"] == "ANULADA" else "")])
         ws["A1"].font = Font(bold=True, size=14)
+        if res.get("partes_pendientes"):
+            ws["A1"] = f"{ws['A1'].value} — {leyenda_preliminar(res['partes_pendientes'], res['total_partes'])}"
         ws.append([f"Cliente: {oc.get('cliente') or ''}   ·   OC: {oc.get('orden_compra') or oc.get('numero')}   ·   "
                    f"Período: {_fecha_txt(a['periodo_desde'])} al {_fecha_txt(a['periodo_hasta'])}   ·   Fecha: {_fecha_txt(a['fecha'])}"])
         ws.append([titulo])
@@ -945,10 +982,11 @@ def exportar_excel(conn, acta_id):
     elif comb and comb["situacion"] in ("abierto", "sin_imputar"):
         fila(ws, ["Provisorio", "Falta descontar el combustible provisto por el cliente", "", "", "", "", "", "", "", "", ""])
     ws.append([])
-    fila(ws, ["Equipo", "Descripción", "Centro de costos", "Ítem OC", "Columna", "Partes", "Cantidad"], cab)
+    fila(ws, ["Equipo", "Descripción", "Centro de costos", "Ítem OC", "Columna", "Partes", "Cantidad", "Partes pendientes", "Cantidad pendiente"], cab)
     for e in res["equipos"]:
         fila(ws, [e["ci"], e["descripcion"], e.get("centro_costo") or "Todos", e["item_oc"] or "— sin ítem —", e["etiqueta_cantidad"],
-                  len(e["partes"]), e["total"]], formatos=[None] * 6 + ["#,##0.00"])
+                  len(e["partes"]), e["total"], e.get("partes_pendientes", 0), e.get("total_pendiente", 0)],
+             formatos=[None] * 6 + ["#,##0.00", "0", "#,##0.00"])
     ind = res.get("indicadores")
     if ind and ind["equipos"]:
         ws.append([])
@@ -979,7 +1017,7 @@ def exportar_excel(conn, acta_id):
         hs = wb.create_sheet(n)
         cc_txt = f" · CC {e['centro_costo']}" if e.get("centro_costo") else ""
         encabezado(hs, f"{e['ci']} {e['descripcion']}{cc_txt} — {e['item_oc'] or 'sin ítem de OC'}")
-        fila(hs, [c["etiqueta"] for c in cols] + [f"Cantidad ({e['etiqueta_cantidad']})"], cab)
+        fila(hs, [c["etiqueta"] for c in cols] + [f"Cantidad ({e['etiqueta_cantidad']})", "Control"], cab)
         for p in e["partes"]:
             valores = []
             for c in cols:
@@ -989,12 +1027,12 @@ def exportar_excel(conn, acta_id):
                 elif c["numerico"]:
                     v = num(v) if num(v) is not None else v
                 valores.append(v)
-            fila(hs, valores + [p["cantidad"]],
-                 formatos=["DD/MM/YYYY" if c["campo"].startswith("fecha") else ("#,##0.##" if c["numerico"] else None) for c in cols] + ["#,##0.##"])
-        fila(hs, [("TOTAL" if i == 0 else e["totales"].get(c["campo"], "")) for i, c in enumerate(cols)] + [e["total"]], tot)
+            fila(hs, valores + [p["cantidad"], "Controlado" if p.get("controlado", True) else "PENDIENTE (no suma)"],
+                 formatos=["DD/MM/YYYY" if c["campo"].startswith("fecha") else ("#,##0.##" if c["numerico"] else None) for c in cols] + ["#,##0.##", None])
+        fila(hs, [("TOTAL" if i == 0 else e["totales"].get(c["campo"], "")) for i, c in enumerate(cols)] + [e["total"], "Solo controlados"], tot)
         for c in hs[5]:
             c.alignment = Alignment(wrap_text=True, vertical="center")
-        anchos(hs, len(cols) + 1)
+        anchos(hs, len(cols) + 2)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue(), f"Acta_medicion_{a['numero']}_OC_{re.sub(r'[^A-Za-z0-9-]', '_', str(oc.get('orden_compra') or oc['numero']))}.xlsx"

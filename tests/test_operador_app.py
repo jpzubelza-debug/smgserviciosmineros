@@ -273,8 +273,8 @@ class OperadorAppTests(unittest.TestCase):
         self.assertEqual(_registrar(telefono, emp, pin="6150").status_code, 200)
 
         # Sin sesión de administrador no hay acceso.
-        self.assertEqual(_cliente().get("/admin/operadores-pin").status_code, 403)
-        self.assertEqual(telefono.get(f"/admin/operadores-pin/{emp['legajo']}/pin").status_code, 403)
+        self.assertEqual(_cliente().get("/admin/operadores-pin").status_code, 401)
+        self.assertEqual(telefono.get(f"/admin/operadores-pin/{emp['legajo']}/pin").status_code, 401)
 
         admin = _admin()
         lista = admin.get("/admin/operadores-pin").json()

@@ -88,8 +88,8 @@ def preparar():
                               VALUES (?, 99, 'Motoniveladora', 'HS', 1000, ?)""", (oc, BRUTO / 112)).lastrowid for oc in ocs[:2]]
         for dia, ci, nro, uso, litros in PARTES:
             km = ci.startswith("V-")
-            c.execute("""INSERT INTO horas_maquinas (ci, fecha_parte, nro_parte, legajo_empleado, maquinista, obra, turno, total_hs, km_total, gasoil)
-                         VALUES (?, ?, ?, '1042', 'Operador de prueba', ?, 'DIA', ?, ?, ?)""",
+            c.execute("""INSERT INTO horas_maquinas (ci, fecha_parte, nro_parte, legajo_empleado, maquinista, obra, turno, total_hs, km_total, gasoil, control)
+                         VALUES (?, ?, ?, '1042', 'Operador de prueba', ?, 'DIA', ?, ?, ?, 'OK')""",
                       (ci, f"2026-11-{dia:02d}", str(nro), OBRA, 10 if km else uso, uso if km else 0, litros))
     return ocs, items
 

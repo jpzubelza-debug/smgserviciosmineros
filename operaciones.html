@@ -723,6 +723,7 @@
         <label class="field"><span>Importe contratado</span><input class="input num" type="number" step="0.01" id="inp-centro-costo-importe"></label>
         <label class="field"><span>Presupuesto</span><input class="input num" type="number" step="0.01" id="inp-centro-costo-presupuesto"></label>
         <label class="check span2"><input type="checkbox" id="inp-centro-costo-combustible">Combustible provisto por el cliente</label>
+        <label class="field"><span>Ciclos por hora de excavadora</span><input class="input num" type="number" min="0" step="any" id="inp-centro-costo-ciclos" placeholder="Sin definir" title="Para estimar el volumen excavado en la vista del supervisor de obra"></label>
       </div>
     </fieldset>
     <fieldset>
@@ -1136,6 +1137,7 @@
     document.getElementById('inp-centro-costo-presupuesto').value = fila.presupuesto || 0;
     document.getElementById('inp-centro-costo-observaciones').value = fila.observaciones || '';
     document.getElementById('inp-centro-costo-combustible').checked = Number(fila.combustible_provisto_cliente) === 1;
+    document.getElementById('inp-centro-costo-ciclos').value = fila.ciclos_hora_excavadora ?? '';
     document.getElementById('btn-guardar-centro-costo').textContent = 'Guardar cambios';
     document.getElementById('cc-drawer-titulo').textContent = `Centro de costos ${fila.id}`;
     document.getElementById('cc-drawer-sub').textContent = fila.nombre || '';
@@ -1252,7 +1254,8 @@
           importe_contratado: document.getElementById('inp-centro-costo-importe').value || 0,
           presupuesto: document.getElementById('inp-centro-costo-presupuesto').value || 0,
           observaciones: document.getElementById('inp-centro-costo-observaciones').value,
-          combustible_provisto_cliente: document.getElementById('inp-centro-costo-combustible').checked
+          combustible_provisto_cliente: document.getElementById('inp-centro-costo-combustible').checked,
+          ciclos_hora_excavadora: document.getElementById('inp-centro-costo-ciclos').value
         })
       });
       const data = await res.json();

@@ -98,8 +98,8 @@ class ActasMedicionTests(unittest.TestCase):
             for p in json.load(open(os.path.join(BASE_DIR, "tests", "fixtures", "foja23_partes.json"), encoding="utf-8")):
                 ci, turno = EQUIPOS[p["hoja"]]
                 conn.execute(
-                    "INSERT INTO horas_maquinas (ci, fecha_parte, nro_parte, maquinista, descripcion_trabajos, turno, hs_inicio, hs_final, total_hs, gasoil, cliente) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '000070 - MINERA EXAR S.A.')",
+                    "INSERT INTO horas_maquinas (ci, fecha_parte, nro_parte, maquinista, descripcion_trabajos, turno, hs_inicio, hs_final, total_hs, gasoil, cliente, control) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '000070 - MINERA EXAR S.A.', 'OK')",
                     (ci, p["fecha"], f"T{p['nro_parte']}", p["maquinista"], p["descripcion"], turno or "DIA", p["hs_inicio"], p["hs_final"], p["total_hs"], p["gasoil"]))
             # Un parte con fecha en formato dd/mm/aaaa también entra; uno fuera del período no.
             conn.execute("INSERT INTO horas_maquinas (ci, fecha_parte, nro_parte, turno, total_hs) VALUES ('ZZ-1', '05/10/2026', 'X1', 'DIA', 8)")
@@ -178,7 +178,7 @@ class ActasMedicionTests(unittest.TestCase):
         with _db() as conn:
             for fecha, obra, hs in (("2026-10-01", "209 - MANTENIMIENTO DE CAMINO SSR", 8), ("2026-10-02", "209 - MANTENIMIENTO DE CAMINO SSR", 4),
                                     ("2026-10-03", "210 - MANT. DE CAMINO SSR. TRAMO 2", 5), ("2026-10-04", "Mantenimiento de camino", 3)):
-                conn.execute("INSERT INTO horas_maquinas (ci, fecha_parte, nro_parte, turno, total_hs, obra, proyecto) VALUES ('ZZ-CC', ?, ?, 'DIA', ?, ?, ?)",
+                conn.execute("INSERT INTO horas_maquinas (ci, fecha_parte, nro_parte, turno, total_hs, obra, proyecto, control) VALUES ('ZZ-CC', ?, ?, 'DIA', ?, ?, ?, 'OK')",
                              (fecha, f"CC{fecha[-2:]}", hs, obra, obra))
         lista = [x for x in _ok(self.c.get(f"{API}/equipos-con-partes", params={"desde": DESDE, "hasta": HASTA})) if x["ci"] == "ZZ-CC"]
         self.assertEqual([(x["centro_costo_id"], x["partes"], x["total_hs"]) for x in lista], [(209, 2, 12), (210, 1, 5), (None, 1, 3)])
@@ -203,6 +203,21 @@ class ActasMedicionTests(unittest.TestCase):
         with _db() as conn:
             conn.execute("DELETE FROM horas_maquinas WHERE ci = 'ZZ-CC'")
 
+    def test_06_los_pendientes_se_ven_pero_no_suman(self):
+        with _db() as conn:
+            conn.execute("INSERT INTO horas_maquinas (ci, fecha_parte, nro_parte, turno, total_hs, gasoil) VALUES ('M-25', '2026-10-02', 'PEND', 'NOCHE', 11, 50)")
+        res = _ok(self.c.post(f"{API}/vista-previa", json=self._datos()))
+        m25 = self._eq(res, "M-25")
+        self.assertEqual((len(m25["partes"]), m25["total"], m25["partes_pendientes"], m25["total_pendiente"]), (31, 267, 1, 11))
+        self.assertEqual(m25["totales"]["gasoil"], 2361)
+        self.assertEqual((res["partes_pendientes"], res["items_oc"][0]["cantidad_periodo"]), (1, 267))
+        self.assertTrue(any("sin controlar" in x for x in res["avisos"]), res["avisos"])
+        with _db() as conn:
+            conn.execute("UPDATE horas_maquinas SET control = 'OK' WHERE nro_parte = 'PEND'")
+        self.assertEqual(self._eq(_ok(self.c.post(f"{API}/vista-previa", json=self._datos())), "M-25")["total"], 278)
+        with _db() as conn:
+            conn.execute("DELETE FROM horas_maquinas WHERE nro_parte = 'PEND'")
+
     def test_10_ciclo_completo(self):
         a = _ok(self.c.post(f"{API}/actas", json=self._datos()))
         self.assertEqual((a["estado"], a["numero"], len(a["equipos"])), ("BORRADOR", 23, 5))
@@ -222,7 +237,7 @@ class ActasMedicionTests(unittest.TestCase):
         a = _ok(self.c.post(f"{API}/actas/{a['id']}/cerrar"))
         self.assertEqual(a["estado"], "CERRADA")
         with _db() as conn:
-            conn.execute("INSERT INTO horas_maquinas (ci, fecha_parte, nro_parte, turno, total_hs) VALUES ('M-25', '2026-10-01', 'EXTRA', 'NOCHE', 100)")
+            conn.execute("INSERT INTO horas_maquinas (ci, fecha_parte, nro_parte, turno, total_hs, control) VALUES ('M-25', '2026-10-01', 'EXTRA', 'NOCHE', 100, 'OK')")
         a = _ok(self.c.get(f"{API}/actas/{a['id']}"))
         self.assertEqual(self._eq(a["resultado"], "M-25")["total"], 267)
         _err(self.c.put(f"{API}/actas/{a['id']}", json=self._datos()), 409)

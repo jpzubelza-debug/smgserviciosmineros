@@ -27,6 +27,11 @@ from email.policy import SMTPUTF8
 from email.message import EmailMessage
 from email.utils import getaddresses
 
+from starlette.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
+
+import supervisor_obra
+
 BASE_DIR = os.path.dirname(__file__)
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -49,6 +54,7 @@ FORM_VIAJE_PATH = os.path.join(BASE_DIR, "form_viaje.html")
 FORM_RECURSOS_PATH = os.path.join(BASE_DIR, "form_recursos.html")
 PERSONAL_FORM_PATH = os.path.join(BASE_DIR, "personal.html")
 COMPRAS_PATH = os.path.join(BASE_DIR, "compras.html")
+SUPERVISOR_OBRA_PATH = os.path.join(BASE_DIR, "supervisor_obra.html")  # /operaciones para el tipo SUPERVISOR_OBRA
 OPERACIONES_PATH = os.path.join(BASE_DIR, "operaciones.html")
 PRINT_VIAJE_PATH = os.path.join(BASE_DIR, "print_viaje.html")
 PRINT_ORDEN_SALIDA_PATH = os.path.join(BASE_DIR, "print_orden_salida.html")
@@ -485,11 +491,21 @@ def _perfil_desde_sesion(request: Request):
                 """,
                 (sesion["usuario_id"],),
             ).fetchone()
+            es_obra = fila is not None and _es_supervisor_obra(dict(fila))
+            centros = supervisor_obra.centros_de(conn, fila["id"]) if es_obra else []
     except sqlite3.Error:
         return None
 
     if not fila:
         return None
+    if es_obra:
+        # En Operaciones el rol fija el acceso; los demás módulos tildados se suman (ver supervisor_obra.MODULOS_EXTRA).
+        return {
+            "usuario": fila["correo"], "usuario_id": fila["id"], "nombre_apellido": fila["nombre_apellido"],
+            "tipo_usuario": supervisor_obra.TIPO, "centros_costos": centros, "origen": "usuarios",
+            **supervisor_obra.permisos(parse_json_list(fila["modulos_json"]), parse_json_dict(fila["paneles_json"], default={}),
+                                       parse_json_dict(fila["acciones_json"], default={})),
+        }
     return {
         "usuario": fila["correo"],
         "usuario_id": fila["id"],
@@ -569,6 +585,35 @@ async def html_sin_cache(request: Request, call_next):
     if response.headers.get("content-type", "").startswith("text/html") and "cache-control" not in response.headers:
         response.headers["Cache-Control"] = "no-cache"
     return response
+
+
+# Toda ruta exige sesión, salvo estas: el ingreso con sus imágenes y estilos, la verificación pública de certificados (QR) y
+# /operador, que tiene su propia sesión con PIN y la valida en cada endpoint. Los documentos subidos (/Doc_*) NO son públicos.
+_RUTAS_PUBLICAS = re.compile(
+    r"^(/login|/logout|/me|/favicon\.ico|/imagenes/editadas/listado|/Imagenes/.*|/ui/.*|/verificar(/.*)?|/operador(/.*)?)$"
+)
+
+
+def _es_supervisor_obra(perfil) -> bool:
+    return str((perfil or {}).get("tipo_usuario") or "").strip().upper() == supervisor_obra.TIPO
+
+
+@app.middleware("http")
+async def exigir_sesion(request: Request, call_next):
+    ruta = request.url.path
+    # HEAD / es el chequeo de disponibilidad del hosting: redirige al ingreso, no muestra datos.
+    if request.method == "OPTIONS" or ruta == "/" or _RUTAS_PUBLICAS.match(ruta):
+        return await call_next(request)
+    # Una página abierta en el navegador se redirige; una llamada de datos recibe el código de error.
+    es_pagina = request.method == "GET" and "text/html" in request.headers.get("accept", "")
+    perfil = await run_in_threadpool(_usuario_autenticado, request)
+    if perfil is None:
+        return RedirectResponse("/login", status_code=302) if es_pagina else JSONResponse({"detail": "Sesión no válida"}, status_code=401)
+    if _es_supervisor_obra(perfil) and not supervisor_obra.permitida(perfil, request.method, ruta):
+        if es_pagina and not ruta.startswith("/api/"):
+            return RedirectResponse("/operaciones", status_code=302)
+        return JSONResponse({"detail": "Su perfil no tiene acceso a esta información"}, status_code=403)
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -721,6 +766,9 @@ def admin_crear_usuario(payload):
                 )
             except (TypeError, ValueError):
                 continue
+        centros = _payload_value(payload, "centros_costos", None)
+        if centros:
+            supervisor_obra.asignar_centros(conn, usuario_id, centros)
         conn.commit()
         return {"ok": True, "id": usuario_id}
     except Exception as exc:
@@ -2464,6 +2512,7 @@ def init_sqlite():
                 migrar_dotacion_requerida(conn)
                 migrar_vehiculos_activo(conn)
                 migrar_mantenimiento(conn)
+                supervisor_obra.migrar(conn)  # después de vehículos, centros y tipos de equipo
                 sembrar_configuracion_almacen(conn)
                 try:
                     conn.commit()
@@ -2505,7 +2554,8 @@ def obtener_vehiculos_data(incluir_inactivos=False):
             SELECT codigo, propiedad, marca, tipo, modelo, dominio, anio, motor, chasis,
                    sector, proyecto, operativo,
                    habilitacion_pirquitas, habilitacion_exar, habilitacion_sdj,
-                   habilitacion_rincon, habilitacion_arli, COALESCE(activo, 'SI') AS activo
+                   habilitacion_rincon, habilitacion_arli, COALESCE(activo, 'SI') AS activo,
+                   {', '.join(supervisor_obra.CAPACIDADES)}
             FROM vehiculos
             {filtro}
             ORDER BY codigo
@@ -3745,6 +3795,7 @@ def _admin_usuario_a_dict(conn, fila):
         (usuario["id"],),
     ).fetchall()
     usuario["roles"] = [dict(rol) for rol in roles]
+    usuario["centros_costos"] = supervisor_obra.centros_de(conn, usuario["id"])
     # Las contraseñas nunca se devuelven ni se almacenan en texto plano.
     usuario["password_visible"] = ""
     return usuario
@@ -3777,7 +3828,6 @@ def administracion_view(request: Request):
 # Carga masiva de horas_maquinas desde un .db exportado de la base local (ver importar_horas_maquinas.py).
 import importar_horas_maquinas as ihm  # noqa: E402
 import compras_departamentos  # noqa: E402  (ítems por departamento del dashboard de compras)
-from starlette.concurrency import run_in_threadpool  # noqa: E402
 
 IMPORTAR_HORAS_MAX_BYTES = 200 * 1024 * 1024
 
@@ -4335,6 +4385,14 @@ def base_datos_tabla(tabla: str, request: Request, pagina: int = 1, limite: int 
         }
 
 
+@app.get("/admin/centros-costos")
+def admin_centros_costos(request: Request):
+    """Obras para asignar a un supervisor (solo código y nombre)."""
+    _requiere_modulo_administracion(request)
+    with get_sqlite_connection() as conn:
+        return [dict(f) for f in conn.execute("SELECT id, nombre FROM centros_costos WHERE COALESCE(activo, 1) = 1 ORDER BY id")]
+
+
 @app.get("/admin/roles_funcionales")
 def admin_listar_roles(request: Request):
     _requiere_modulo_administracion(request)
@@ -4646,6 +4704,8 @@ def admin_actualizar_usuario(usuario_id: int, request: Request, payload: dict):
                     conn.execute("INSERT OR IGNORE INTO usuario_roles_funcionales (usuario_id, rol_id) VALUES (?, ?)", (usuario_id, int(rol_id)))
                 except (TypeError, ValueError):
                     continue
+            if isinstance(datos.get("centros_costos"), list):
+                supervisor_obra.asignar_centros(conn, usuario_id, datos["centros_costos"])
             _registrar_acceso_admin(conn, request, "USUARIO_ACTUALIZADO", f"usuario_id={usuario_id}")
             conn.commit()
     except sqlite3.IntegrityError:
@@ -4758,6 +4818,9 @@ def menu_principal(request: Request):
     redirect = _requiere_login(request)
     if redirect is not None:
         return redirect
+    perfil = _usuario_autenticado(request)
+    if _es_supervisor_obra(perfil) and perfil["modulos"] == ["operaciones"]:  # tiene una sola página: entra directo
+        return RedirectResponse("/operaciones", status_code=302)
     return _leer_html(MENU_PRINCIPAL_PATH)
 
 
@@ -4787,10 +4850,10 @@ def dashboard(request: Request):
 @app.get("/operaciones", response_class=HTMLResponse)
 def operaciones_view(request: Request):
     try:
-        _requiere_modulo(request, "operaciones")
+        perfil = _requiere_modulo(request, "operaciones")
     except HTTPException:
         return RedirectResponse("/", status_code=302)
-    return _leer_html(OPERACIONES_PATH)
+    return _leer_html(SUPERVISOR_OBRA_PATH if _es_supervisor_obra(perfil) else OPERACIONES_PATH)
 
 
 def _parse_op_num(val, default=0.0):
@@ -8108,6 +8171,17 @@ async def incorporar_certificado_historico(request: Request, seguimiento_id: int
         raise
     return {"ok": True, "certificado_id": certificado_id, "mensaje": f"Certificado {numero_texto} incorporado como histórico."}
 
+def _guardar_ciclos_excavadora(conn, id_centro, payload):
+    """Ciclos por hora de excavadora: parámetro de la obra para estimar el volumen excavado (Indicadores del supervisor)."""
+    if "ciclos_hora_excavadora" not in payload:
+        return
+    try:
+        valor = supervisor_obra.numero_positivo(payload["ciclos_hora_excavadora"], "Ciclos por hora de excavadora")
+    except am.AmError as exc:
+        raise HTTPException(status_code=400, detail=exc.mensaje)
+    conn.execute("UPDATE centros_costos SET ciclos_hora_excavadora = ? WHERE id = ?", (valor, id_centro))
+
+
 @app.get("/operaciones/centros-costos")
 @app.get("/api/operaciones/centros-costos")
 def listar_centros_costos(request: Request):
@@ -8175,6 +8249,7 @@ async def crear_centro_costo(request: Request, payload: dict = Body(...)):
             )
             if payload.get("combustible_provisto_cliente"):
                 conn.execute("UPDATE centros_costos SET combustible_provisto_cliente = 1 WHERE id = ?", (id_centro,))
+            _guardar_ciclos_excavadora(conn, id_centro, payload)
             conn.commit()
         except sqlite3.IntegrityError:
             raise HTTPException(status_code=400, detail="El ID o el nombre del Centro de Costos ya existe.")
@@ -8237,6 +8312,7 @@ async def editar_centro_costo(request: Request, id_centro: int, payload: dict = 
             if "combustible_provisto_cliente" in payload:
                 conn.execute("UPDATE centros_costos SET combustible_provisto_cliente = ? WHERE id = ?",
                              (1 if payload["combustible_provisto_cliente"] else 0, id_centro))
+            _guardar_ciclos_excavadora(conn, id_centro, payload)
             conn.commit()
         except sqlite3.IntegrityError:
             raise HTTPException(status_code=400, detail="Ya existe un Centro de Costos con ese nombre.")
@@ -8733,6 +8809,14 @@ def exportar_horas_maquinas_excel(
     for column_cells in ws.columns:
         max_len = max(len(str(cell.value or "")) for cell in column_cells)
         ws.column_dimensions[column_cells[0].column_letter].width = min(max(12, max_len + 3), 45)
+
+    sin_controlar = sum(1 for f in filas if not am.controlado(dict(f)))
+    if sin_controlar:  # al pie y en el encabezado de impresión: la fila 1 sigue siendo la de títulos
+        leyenda = am.leyenda_preliminar(sin_controlar, len(filas))
+        ws.append([])
+        ws.append([leyenda])
+        ws.cell(ws.max_row, 1).font = Font(name="Segoe UI", size=11, bold=True, color="B45309")
+        ws.oddHeader.center.text = leyenda
 
     out = io.BytesIO()
     wb.save(out)
@@ -12480,6 +12564,11 @@ def crear_vehiculo(data: dict):
                 json.dumps(data, ensure_ascii=False),
             ),
         )
+        try:
+            supervisor_obra.guardar_capacidades(conn, codigo, data)
+        except am.AmError as exc:
+            conn.rollback()
+            return {"error": exc.mensaje}
         conn.commit()
 
     return {"mensaje": "Vehículo creado"}
@@ -12566,6 +12655,11 @@ def actualizar_vehiculo(codigo: str, data: dict):
                 codigo,
             ),
         )
+        try:
+            supervisor_obra.guardar_capacidades(conn, codigo, data)
+        except am.AmError as exc:
+            conn.rollback()
+            return {"error": exc.mensaje}
         conn.commit()
 
     return {"mensaje": "Vehículo actualizado"}
@@ -18560,6 +18654,9 @@ def _hm_exportar_panel(perfil, desde, hasta, origen, estado, obra, legajo, ci, c
         ("Estado", pex.ESTADO_TXT.get(estado, "Todos")),
         ("Origen", pex.ORIGEN_TXT.get(origen, "Todos")),
     ]
+    sin_controlar = sum(1 for f in filas if not am.controlado(f))
+    if sin_controlar:
+        contexto.append(("Estado del dato", am.leyenda_preliminar(sin_controlar, len(filas))))
     meta = {
         "empresa": EMPRESA_MEMBRETE,
         "usuario": perfil.get("nombre_apellido") or perfil.get("usuario") or "",
@@ -19051,6 +19148,83 @@ async def am_cert_vincular(request: Request, seguimiento_id: int, acta_id: int):
 def am_cert_acta_de(request: Request, seguimiento_id: int, certificado_id: int):
     _cert_requiere(request, "consultar")
     return _am_ejecutar(lambda conn: am.acta_de_certificado(conn, certificado_id) or {}, escritura=False)
+
+
+# ============================================================================
+# Operaciones › Supervisor de obra: sus obras, sin datos económicos. Lógica y alcance en supervisor_obra.py.
+# ============================================================================
+SO_JS_PATH = os.path.join(BASE_DIR, "supervisor_obra.js")
+
+
+def _so_ejecutar(request: Request, operacion):
+    """Corre operacion(conn, ccs) con los centros de costos del usuario: el supervisor, los asignados; el administrador, todos."""
+    perfil = _usuario_autenticado(request)
+    if _es_supervisor_obra(perfil):
+        return _am_ejecutar(lambda conn: operacion(conn, perfil["centros_costos"]), escritura=False)
+    _requiere_administrador(request)
+    return _am_ejecutar(lambda conn: operacion(conn, sorted(am._centros(conn))), escritura=False)
+
+
+@app.get("/operaciones/obras", response_class=HTMLResponse)
+def so_vista_administrador(request: Request):
+    """La misma vista del supervisor, para el administrador. El supervisor la tiene en /operaciones."""
+    try:
+        _requiere_administrador(request)
+    except HTTPException:
+        return RedirectResponse("/operaciones", status_code=302)
+    return _leer_html(SUPERVISOR_OBRA_PATH)
+
+
+@app.get("/operaciones/supervisor-obra.js")
+def so_script(request: Request):
+    _requiere_modulo(request, "operaciones")
+    return FileResponse(SO_JS_PATH, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@app.get(supervisor_obra.API + "/contexto")
+def so_contexto(request: Request):
+    todas = not _es_supervisor_obra(_usuario_autenticado(request))
+    return _so_ejecutar(request, lambda conn, ccs: {**supervisor_obra.contexto(conn, ccs), "todas": todas})
+
+
+@app.get(supervisor_obra.API + "/panel")
+def so_panel(request: Request, desde: str, hasta: str, cc: int = 0):
+    return _so_ejecutar(request, lambda conn, ccs: supervisor_obra.panel(conn, ccs, desde, hasta, cc))
+
+
+@app.get(supervisor_obra.API + "/partes")
+def so_partes(request: Request, desde: str, hasta: str, cc: int = 0, ci: str = "", estado: str = "", q: str = "", pagina: int = Query(1, ge=1)):
+    return _so_ejecutar(request, lambda conn, ccs: supervisor_obra.partes_lista(conn, ccs, desde, hasta, cc, ci, estado, q, pagina))
+
+
+@app.get(supervisor_obra.API + "/partes/{parte_id}/foto")
+def so_parte_foto(request: Request, parte_id: int):
+    return _so_ejecutar(request, lambda conn, ccs: _foto_respuesta(conn, supervisor_obra.parte_para_foto(conn, ccs, parte_id), descargar=False))
+
+
+@app.get(supervisor_obra.API + "/combustible")
+def so_combustible(request: Request, desde: str, hasta: str, cc: int = 0):
+    return _so_ejecutar(request, lambda conn, ccs: supervisor_obra.combustible(conn, ccs, desde, hasta, cc))
+
+
+@app.get(supervisor_obra.API + "/rendimiento")
+def so_rendimiento(request: Request, desde: str, hasta: str, cc: int = 0):
+    return _so_ejecutar(request, lambda conn, ccs: supervisor_obra.rendimiento(conn, ccs, desde, hasta, cc))
+
+
+@app.get(supervisor_obra.API + "/indicadores")
+def so_indicadores(request: Request, desde: str, hasta: str, cc: int = 0):
+    return _so_ejecutar(request, lambda conn, ccs: supervisor_obra.indicadores(conn, ccs, desde, hasta, cc))
+
+
+@app.get(supervisor_obra.API + "/actas")
+def so_actas(request: Request):
+    return _so_ejecutar(request, supervisor_obra.actas_lista)
+
+
+@app.get(supervisor_obra.API + "/actas/{acta_id}")
+def so_acta(request: Request, acta_id: int, cc: int = 0):
+    return _so_ejecutar(request, lambda conn, ccs: supervisor_obra.acta(conn, ccs, acta_id, cc))
 
 
 # ============================================================================

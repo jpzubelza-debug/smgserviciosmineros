@@ -193,6 +193,19 @@
           <label class="field">Chasis<input id="chasis" class="input mono"></label>
         </div>
       </fieldset>
+      <fieldset id="fv-capacidad" hidden>
+        <legend>Capacidad para medir el rendimiento</legend>
+        <div class="grid2">
+          <label class="field">Capacidad (m³)<input id="capacidad_m3" class="input num" inputmode="decimal"></label>
+          <label class="field">Capacidad del tanque (L)<input id="capacidad_litros" class="input num" inputmode="decimal"></label>
+          <label class="field">Carga útil (t)<input id="capacidad_tn" class="input num" inputmode="decimal"></label>
+          <label class="field">Capacidad del balde (m³)<input id="capacidad_balde_m3" class="input num" inputmode="decimal"></label>
+          <label class="field">Capacidad del cucharón (m³)<input id="capacidad_cucharon_m3" class="input num" inputmode="decimal"></label>
+          <label class="field">Ancho de trabajo (m)<input id="ancho_trabajo_m" class="input num" inputmode="decimal"></label>
+          <label class="field">Factor de llenado<input id="factor_llenado" class="input num" inputmode="decimal" placeholder="1"></label>
+          <p class="help span2">Lo usa la vista del supervisor de obra. Si queda vacío, el indicador se muestra con «—».</p>
+        </div>
+      </fieldset>
       <fieldset>
         <legend>Asignación</legend>
         <div class="grid2">
@@ -225,6 +238,10 @@
         <div class="grid2">
           <label class="field span2">Nombre<input data-k="nombre" class="input"></label>
           <label class="field span2">Familia<select data-k="familia" class="select" id="ft-familia"></select></label>
+          <label class="field span2">Cómo se mide su rendimiento<select data-k="familia_indicador" class="select">
+            <option value="TRANSPORTE">Capacidad × viajes (m³ y t)</option><option value="LITROS">Capacidad × ciclos (litros)</option>
+            <option value="PRODUCCION">Horas × producción (balde o cucharón)</option><option value="SUPERFICIE">Horas × superficie (ancho de trabajo)</option>
+            <option value="KILOMETRAJE">Kilometraje</option><option value="GENERAL">Solo indicadores comunes</option></select></label>
           <label class="field">Neumáticos<input data-k="neumaticos" class="input num" inputmode="numeric"></label>
           <label class="field">Auxilios<input data-k="auxilios" class="input num" inputmode="numeric"></label>
           <label class="field span2">Palabras clave<input data-k="palabras_clave" class="input" placeholder="tolva, volcador, batea…">
@@ -807,6 +824,23 @@ function cerrarDrawer() {
 }
 
 const CAMPOS_TEXTO = ["codigo", "propiedad", "marca", "modelo", "dominio", "anio", "motor", "chasis", "sector", "proyecto"];
+const CAPACIDADES = ["capacidad_m3", "capacidad_litros", "capacidad_tn", "capacidad_balde_m3", "capacidad_cucharon_m3", "ancho_trabajo_m", "factor_llenado"];
+const aDecimal = (v) => String(v ?? "").trim().replace(",", ".");
+
+// Cada familia de tipo pide sus propios datos de capacidad.
+function camposCapacidad(nombreTipo, codigo) {
+  const propuesto = (tiposCatalogo.equipos || []).find((e) => e.ci === codigo && e.tipo === nombreTipo);
+  const t = tiposCatalogo.tipos.find((x) => normTipo(x.nombre) === normTipo(nombreTipo)) || (propuesto && tiposCatalogo.tipos.find((x) => x.id === propuesto.tipo_equipo_id));
+  if (!t) return [];
+  if (t.familia_indicador === "TRANSPORTE" || t.familia_indicador === "LITROS") return ["capacidad_m3", "capacidad_litros", "capacidad_tn", "factor_llenado"];
+  if (t.familia_indicador === "PRODUCCION") return [normTipo(t.nombre) === "excavadora" ? "capacidad_cucharon_m3" : "capacidad_balde_m3", "factor_llenado"];
+  return t.familia_indicador === "SUPERFICIE" ? ["ancho_trabajo_m"] : [];
+}
+function pintarCapacidad() {
+  const campos = camposCapacidad($("#tipo").value, $("#codigo").value.trim());
+  $("#fv-capacidad").hidden = !campos.length;
+  CAPACIDADES.forEach((k) => { $(`#${k}`).closest(".field").hidden = !campos.includes(k); });
+}
 
 function llenarFormVehiculo(v, modo) {
   CAMPOS_TEXTO.forEach((k) => { $(`#${k}`).value = String(v[k] ?? "").trim(); });
@@ -819,6 +853,9 @@ function llenarFormVehiculo(v, modo) {
     + nombresTipos().map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join("");
   sel.value = pend ? actual : (nombresTipos().find((n) => normTipo(n) === normTipo(actual)) || "");
   tipoInicialForm = sel.value;
+  CAPACIDADES.forEach((k) => { $(`#${k}`).value = v[k] == null ? "" : String(v[k]).replace(".", ","); });
+  sel.onchange = pintarCapacidad;
+  pintarCapacidad();
   $("#tipo-ayuda").textContent = pend ? "Sin estandarizar: elegí un tipo de la lista (define el check list de Mantenimiento)." : (v.tipo_original ? `Antes: ${v.tipo_original}` : "");
   $("#operativo").value = modo === "nuevo" && !v.operativo ? "SI" : (esSi(v.operativo) ? "SI" : "NO");
   operativoInicialForm = $("#operativo").value;
@@ -833,6 +870,7 @@ function llenarFormVehiculo(v, modo) {
 function leerFormVehiculo() {
   const d = {};
   CAMPOS_TEXTO.forEach((k) => { d[k] = $(`#${k}`).value.trim(); });
+  CAPACIDADES.forEach((k) => { d[k] = aDecimal($(`#${k}`).value); });
   d.tipo = $("#tipo").value;
   d.operativo = $("#operativo").value;
   d.activo = $("#activo").value;
@@ -869,6 +907,7 @@ async function guardarVehiculo() {
   }
   const o = drawerModo.original, cambios = {};
   CAMPOS_TEXTO.filter((k) => k !== "codigo").forEach((k) => { if (d[k] !== String(o[k] ?? "").trim()) cambios[k] = d[k]; });
+  CAPACIDADES.forEach((k) => { if (d[k] !== aDecimal(o[k])) cambios[k] = d[k]; });
   if (d.tipo !== tipoInicialForm) cambios.tipo = d.tipo;
   if (d.operativo !== operativoInicialForm) cambios.operativo = d.operativo;
   if (d.activo !== activoInicialForm) {
@@ -983,7 +1022,7 @@ function pintarTiposCatalogo() {
 }
 
 function abrirDrawerTipo(t) {
-  const tipo = t || { familia: "VIAL", neumaticos: 0, auxilios: 0, modulos: [] };
+  const tipo = t || { familia: "VIAL", familia_indicador: "GENERAL", neumaticos: 0, auxilios: 0, modulos: [] };
   drawerModo = { tipo: "tipo", id: t ? t.id : "" };
   $("#ft-familia").innerHTML = Object.entries(FAMILIAS_TIPO).map(([k, n]) => `<option value="${k}">${n}</option>`).join("");
   $$("#form-tipo [data-k]").forEach((i) => { i.value = tipo[i.dataset.k] ?? ""; });

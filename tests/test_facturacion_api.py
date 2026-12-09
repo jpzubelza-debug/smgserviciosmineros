@@ -220,13 +220,21 @@ class Base(unittest.TestCase):
         return r if esperado != 200 else self.ok(r)["id"]
 
 
+# Tablas a las que otro módulo les agrega columnas al arrancar: se comparan solo las columnas previas.
+CON_COLUMNAS_NUEVAS = {"vehiculos", "centros_costos", "mt_tipos_equipo"}
+
+
 class T01Migracion(Base):
     def test_solo_agrega_tablas_fac_y_no_cambia_lo_existente(self):
         # Crea solo las tablas fac_ que faltan (sobre la base real, la v1 ya trae la mayoría).
         # Las tablas am_ (Actas de Medición) las crea otro módulo en el mismo arranque.
-        nuevas = {t for t in set(HUELLAS_INIT) - set(HUELLAS_ANTES) if not t.startswith("am_")}
+        nuevas = {t for t in set(HUELLAS_INIT) - set(HUELLAS_ANTES) if not t.startswith("am_") and t != "usuario_centros_costos"}
         self.assertEqual(nuevas, set(main.fac.FAC_TABLAS) - set(HUELLAS_ANTES))
         for t, h in HUELLAS_ANTES.items():
+            if t in CON_COLUMNAS_NUEVAS:
+                antes, despues = _filas_previas(DB_ANTES, DB_COPIA, t, h[2])
+                self.assertEqual(despues, antes, f"init_sqlite cambió datos de {t}")
+                continue
             if not t.startswith("fac_"):
                 self.assertEqual(HUELLAS_INIT[t], h, f"init_sqlite cambió la tabla existente {t}")
                 continue
@@ -238,12 +246,12 @@ class T01Migracion(Base):
             antes, despues = _filas_previas(DB_ANTES, DB_INIT, t, cols)
             self.assertEqual((len(despues), despues), (h[0], antes), f"cambiaron filas de {t}")
         for nombre, sql in ESQUEMA_ANTES.items():
-            if nombre.startswith("trg_fac_") or nombre in main.fac.FAC_COLUMNAS:
+            if nombre.startswith("trg_fac_") or nombre in main.fac.FAC_COLUMNAS or nombre in CON_COLUMNAS_NUEVAS:
                 continue  # los triggers se recrean por diseño; las tablas con columnas nuevas se controlan arriba
             self.assertEqual(ESQUEMA_INIT.get(nombre), sql, f"cambió la definición de {nombre}")
         agregados = set(ESQUEMA_INIT) - set(ESQUEMA_ANTES)
         self.assertTrue(all(n.startswith(("fac_", "ux_fac_", "ix_fac_", "trg_fac_", "sqlite_autoindex_fac_",
-                                          "am_", "idx_am_", "trg_am_", "sqlite_autoindex_am_")) for n in agregados), agregados)
+                                          "am_", "idx_am_", "trg_am_", "sqlite_autoindex_am_", "usuario_centros_costos", "sqlite_autoindex_usuario_centros_costos")) for n in agregados), agregados)
 
     def test_init_repetido_es_idempotente(self):
         antes_esquema, antes = _esquema(DB_COPIA), _huellas(DB_COPIA)
@@ -274,7 +282,7 @@ class T10Permisos(Base):
     def test_acceso_por_perfil(self):
         anonimo = httpx.Client(base_url=BASE_URL, follow_redirects=False, trust_env=False)
         self.assertEqual(anonimo.get(API + "/sesion").status_code, 401)
-        self.assertEqual(anonimo.get("/facturacion").status_code, 302)
+        self.assertEqual(anonimo.get("/facturacion", headers={"accept": "text/html"}).status_code, 302)
         self.assertEqual(self.sin.get(API + "/documentos").status_code, 403)
         self.assertEqual(self.sin.get("/facturacion").headers.get("location"), "/")
         pagina = self.carga.get("/facturacion")
@@ -651,7 +659,7 @@ class T99Final(Base):
         for t, h in HUELLAS_ANTES.items():
             if t in TABLAS_DE_LAS_PRUEBAS:
                 continue
-            if not t.startswith("fac_"):
+            if not t.startswith("fac_") and t not in CON_COLUMNAS_NUEVAS:
                 self.assertEqual(final[t], h, f"la tabla existente {t} cambió durante las pruebas")
             elif t not in FAC_MODIFICADAS_POR_LAS_PRUEBAS:
                 antes, despues = _filas_previas(DB_ANTES, DB_COPIA, t, h[2])

@@ -129,8 +129,8 @@ class ImportarHorasMaquinas(unittest.TestCase):
 
     def test_requiere_administrador(self):
         anonimo = _cliente()
-        self.assertEqual(self._subir("agregar", True, cliente=anonimo).status_code, 403)
-        self.assertEqual(anonimo.get("/admin/importar-horas-maquinas").status_code, 302)
+        self.assertEqual(self._subir("agregar", True, cliente=anonimo).status_code, 401)
+        self.assertEqual(anonimo.get("/admin/importar-horas-maquinas", headers={"accept": "text/html"}).status_code, 302)
         self.assertEqual(self.cliente.get("/admin/importar-horas-maquinas").status_code, 200)
 
 

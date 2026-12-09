@@ -292,12 +292,12 @@
         <td><select data-am-eq-cc="${i}" ${ro} style="max-width:220px" title="Solo cuentan los partes de este equipo cargados en este centro de costos (Obra/Proyecto)">${opts(opCentros(), x.centro_costo_id || '')}</select></td>
         <td><select data-am-eq-item="${i}" ${ro} style="min-width:260px">${opts(opItems, x.item_oc_cliente_id)}</select></td>
         <td><select data-am-eq-campo="${i}" ${ro}>${opts(opCant, x.campo_cantidad || '')}</select></td>
-        <td >${r ? r.partes.length : ''}</td><td class="num"><b>${r ? nf(r.total) : ''}</b></td>
+        <td class="num">${r ? r.partes.length - (r.partes_pendientes || 0) : ''}</td><td class="num">${r ? (r.partes_pendientes ? `<span class="chip chip-warn" title="${e(nf(r.total_pendiente))} sin controlar: no suman">${r.partes_pendientes}</span>` : 0) : ''}</td><td class="num"><b>${r ? nf(r.total) : ''}</b></td>
         <td class="center">${ro ? '' : `<button type="button" class="btn btn-ghost btn-icon btn-sm" data-am-eq-del="${i}" title="Quitar" aria-label="Quitar ${e(x.ci)}">${ic('trash', 'i-sm')}</button>`}</td></tr>`;
     }).join('');
     $('am-equipos').innerHTML = `${items.length ? '' : `<div class="callout warn">${ic('alert')}<div>La OC no tiene ítems cargados: cárguelos en Seguimiento de cliente para poder certificar.</div></div>`}
-      <div class="table-scroll"><table class="tbl tbl-static tbl-auto"><thead><tr><th>CI</th><th>Equipo</th><th>Centro de costos</th><th>Ítem de la OC donde se certifica</th><th>Cantidad = suma de</th><th class="num">Partes</th><th class="num">Cantidad</th><th></th></tr></thead>
-      <tbody>${filas || '<tr><td colspan="8" class="muted">Sin equipos. Agréguelos con «+ Equipos con partes en el período» o escribiendo el CI.</td></tr>'}</tbody></table></div>
+      <div class="table-scroll"><table class="tbl tbl-static tbl-auto"><thead><tr><th>CI</th><th>Equipo</th><th>Centro de costos</th><th>Ítem de la OC donde se certifica</th><th>Cantidad = suma de</th><th class="num">Controlados</th><th class="num">Pendientes</th><th class="num" title="Suma solo los partes controlados">Cantidad</th><th></th></tr></thead>
+      <tbody>${filas || '<tr><td colspan="9" class="muted">Sin equipos. Agréguelos con «+ Equipos con partes en el período» o escribiendo el CI.</td></tr>'}</tbody></table></div>
       ${ro ? '' : `<div class="head-actions" style="margin-top:8px"><input id="am-eq-ci" list="am-dl-eq" placeholder="CI del equipo (ej. M-25)" autocomplete="off" style="width:220px">
         <button type="button" class="btn btn-sm" id="am-eq-add">Agregar</button>
         <datalist id="am-dl-eq">${AM.opciones.equipos.map((x) => `<option value="${e(x.codigo)}">${e(x.descripcion)}</option>`).join('')}</datalist></div>`}`;
@@ -474,12 +474,17 @@
       if (c.campo.startsWith('fecha')) return `<td>${e(fFecha(String(v ?? '').slice(0, 10)))}</td>`;
       return c.numerico ? `<td class="num">${e(nf(v))}</td>` : `<td>${e(v ?? '')}</td>`;
     };
-    return `<div class="table-scroll"><table class="tbl tbl-static tbl-auto"><thead><tr>${cols.map((c) => `<th>${e(c.etiqueta)}</th>`).join('')}<th>Cantidad<br><span class="muted">${e(eq.etiqueta_cantidad)}</span></th></tr></thead><tbody>
-      ${eq.partes.map((p) => `<tr>${cols.map((c) => celda(c, p.valores[c.campo])).join('')}<td class="num"><b>${nf(p.cantidad)}</b></td></tr>`).join('')
-      || `<tr><td colspan="${cols.length + 1}" class="muted">Sin partes en el período.</td></tr>`}</tbody>
-      ${eq.partes.length ? `<tfoot><tr class="tot">${cols.map((c, i) => `<td class="num">${i === 0 ? 'TOTAL' : (c.campo in eq.totales ? e(nf(eq.totales[c.campo])) : '')}</td>`).join('')}<td class="num">${nf(eq.total)}</td></tr></tfoot>` : ''}
+    return `<div class="table-scroll"><table class="tbl tbl-static tbl-auto"><thead><tr>${cols.map((c) => `<th>${e(c.etiqueta)}</th>`).join('')}<th>Cantidad<br><span class="muted">${e(eq.etiqueta_cantidad)}</span></th><th>Control</th></tr></thead><tbody>
+      ${eq.partes.map((p) => `<tr>${cols.map((c) => celda(c, p.valores[c.campo])).join('')}<td class="num">${p.controlado === false ? `<span class="muted">(${nf(p.cantidad)})</span>` : `<b>${nf(p.cantidad)}</b>`}</td><td>${p.controlado === false ? '<span class="chip chip-warn">Pendiente</span>' : 'Controlado'}</td></tr>`).join('')
+      || `<tr><td colspan="${cols.length + 2}" class="muted">Sin partes en el período.</td></tr>`}</tbody>
+      ${eq.partes.length ? `<tfoot><tr class="tot">${cols.map((c, i) => `<td class="num">${i === 0 ? (eq.partes_pendientes ? 'TOTAL controlados' : 'TOTAL') : (c.campo in eq.totales ? e(nf(eq.totales[c.campo])) : '')}</td>`).join('')}<td class="num">${nf(eq.total)}</td><td></td></tr></tfoot>` : ''}
       </table></div>`;
   }
+
+  // Con un parte sin controlar el acta es preliminar: esos partes se ven, pero no suman.
+  const leyendaDato = (res) => (res.partes_pendientes ? `PRELIMINAR: ${res.partes_pendientes} de ${res.total_partes} partes aún sin controlar` : '');
+  const chipDato = (res) => (res.partes_pendientes == null || !res.total_partes ? '' : res.partes_pendientes
+    ? `<span class="chip chip-warn" title="${e(leyendaDato(res))}">PRELIMINAR</span>` : '<span class="chip chip-ok">VERIFICADO</span>');
 
   function renderResultado() {
     const res = AM.res;
@@ -488,13 +493,13 @@
     const avisos = res.avisos.length ? `<div class="callout warn">${ic('alert')}<div>${res.avisos.map(e).join('<br>')}</div></div>` : '';
     const detalle = res.equipos.map((eq) => `<details class="card card-fold" style="margin-bottom:8px" ${res.equipos.length <= 2 ? 'open' : ''}>
         <summary class="card-head" style="padding-bottom:12px"><span><b class="mono">${e(eq.ci)}</b> ${e(eq.descripcion)}${eq.centro_costo ? ` · CC ${e(eq.centro_costo)}` : ''} · <span class="muted">${e(eq.item_oc ? `ítem ${eq.item_oc}` : 'sin ítem de OC')}</span>
-        · ${eq.partes.length} partes · <b>${nf(eq.total)}</b> ${e(eq.etiqueta_cantidad)}</span>${ic('chevron-down', 'i-sm fold-ico')}</summary>${tablaEquipo(eq, res.columnas)}</details>`).join('');
+        · ${eq.partes.length} partes · <b>${nf(eq.total)}</b> ${e(eq.etiqueta_cantidad)}${eq.partes_pendientes ? ` · <span class="chip chip-warn">${eq.partes_pendientes} sin controlar (${nf(eq.total_pendiente)})</span>` : ''}</span>${ic('chevron-down', 'i-sm fold-ico')}</summary>${tablaEquipo(eq, res.columnas)}</details>`).join('');
     const puedeAcomodar = AM.ed.estado !== 'ANULADA' && puede('generar');
     const accKpi = AM.acomodar
       ? `<select id="am-g-tipo" class="select" style="width:auto;height:28px;font-size:12px" aria-label="Tipo de gráfico">${opts(Object.entries(TIPOS_G), 'items_meta')}</select><button type="button" class="btn btn-sm" id="am-g-add">${ic('plus', 'i-sm')}Agregar</button>
          <button type="button" class="btn btn-sm" id="am-g-reset" title="Vuelve a los gráficos de siempre">Restablecer</button><button type="button" class="btn btn-sm btn-primary" id="am-g-listo">Listo</button>`
       : (puedeAcomodar ? '<button type="button" class="btn btn-sm" id="am-g-acomodar">Acomodar gráficos</button>' : '');
-    $('am-res').innerHTML = `${tarjeta('A certificar por ítem de la OC', avisos + tablaResumen(res), `<span class="muted">${res.total_partes} partes${AM.sucio ? ' · cambios sin guardar' : ''}</span>`)}
+    $('am-res').innerHTML = `${tarjeta('A certificar por ítem de la OC', avisos + tablaResumen(res), `${chipDato(res)}<span class="muted">${res.total_partes} partes${AM.sucio ? ' · cambios sin guardar' : ''}</span>`)}
       ${tarjeta('Gráficos KPI del acta', '<div id="am-kpi"></div>', accKpi)}
       ${res.indicadores && res.indicadores.equipos.length ? tarjeta('Indicadores por equipo', tablaIndicadores(res), '<span class="muted">Consumo = combustible / horas efectivas</span>') : ''}
       ${tarjeta('Detalle de partes por equipo', detalle || '<p class="muted">Agregue equipos para ver sus partes.</p>')}`;
@@ -640,7 +645,7 @@
     res.equipos.filter((q) => (itemId ? q.item_oc_cliente_id === Number(itemId) : q.item_oc_cliente_id)).forEach((q) => {
       q.partes.forEach((p) => {
         const i = pos[p.fecha];
-        if (i === undefined) return;
+        if (i === undefined || p.controlado === false) return;
         serie[i].valor += Number(p.cantidad) || 0;
         serie[i].det[q.ci] = (serie[i].det[q.ci] || 0) + (Number(p.cantidad) || 0);
       });
@@ -782,7 +787,7 @@
       ${k.items_con_meta ? t('Ítems que alcanzaron el objetivo', `${k.en_objetivo} de ${k.items_con_meta}`, k.en_objetivo && k.en_objetivo === k.items_con_meta ? 'bien' : '') : ''}
       ${ind.valores.total_hs != null ? t('Horas efectivas', nf(ind.valores.total_hs)) : ''}
       ${ind.consumo_lh != null ? t('Consumo general', `${nf(ind.consumo_lh)} L/h`) : ''}
-      ${t('Partes del período', nf(res.total_partes, 0))}</div>`;
+      ${t('Partes del período', nf(res.total_partes, 0), '', res.partes_pendientes ? `${res.partes_pendientes} sin controlar` : '')}</div>`;
   }
 
   function dibujarG(g, res, W) {
@@ -889,8 +894,9 @@
     const d = AM.ed;
     const sinItem = d.equipos.filter((x) => !x.item_oc_cliente_id).map((x) => x.ci);
     const aviso = sinItem.length ? `\n\nAtención: ${sinItem.join(', ')} no tienen ítem de la OC y no se certifican.` : '';
+    const avisoPend = AM.res && AM.res.partes_pendientes ? `\n\nAtención: ${AM.res.partes_pendientes} de ${AM.res.total_partes} partes están sin controlar y quedan afuera de la cantidad certificada.` : '';
     const avisoComb = combPendiente() ? '\n\nAtención: falta descontar el combustible provisto por el cliente. El neto es provisorio: conviene cerrar primero el período de combustible.' : '';
-    if (!confirm(`Al cerrar, el acta guarda el resultado y queda lista para precargar el certificado. Los cambios posteriores en los partes no la afectan.${aviso}${avisoComb}\n\n¿Cerrar el acta?`)) return;
+    if (!confirm(`Al cerrar, el acta guarda el resultado y queda lista para precargar el certificado. Los cambios posteriores en los partes no la afectan.${aviso}${avisoPend}${avisoComb}\n\n¿Cerrar el acta?`)) return;
     ejecutar(async () => {
       await api(`${API}/actas/${d.id}`, 'PUT', payload());
       await api(`${API}/actas/${d.id}/cerrar`, 'POST');
@@ -915,6 +921,7 @@
       ${KPI_CSS} .chart-card{break-inside:avoid}</style></head><body>
       <div class="enc"><img src="/Imagenes/09-smg.png" alt="" style="height:46px"><div><h1>ACTA DE MEDICIÓN N° ${e(d.numero)}${d.estado === 'ANULADA' ? ' (ANULADA)' : ''}</h1>
       <div><b>Cliente:</b> ${e(s.cliente || s.cliente_codigo || '')} &nbsp; <b>OC:</b> ${e(ocTxt(o))} &nbsp; <b>Período:</b> ${fFecha(d.periodo_desde)} al ${fFecha(d.periodo_hasta)} &nbsp; <b>Fecha:</b> ${fFecha(d.fecha)}</div>
+      ${leyendaDato(res) ? `<div style="display:inline-block;margin-top:4px;padding:2px 8px;border:1.5px solid #b45309;color:#b45309;font-weight:bold">${e(leyendaDato(res))}</div>` : ''}
       ${d.observaciones ? `<div><b>Observaciones:</b> ${e(d.observaciones)}</div>` : ''}</div></div>
       <h2>A certificar por ítem de la OC</h2>${tablaResumen(res)}
       ${listaGraficos().length ? `<h2>Gráficos KPI</h2><div class="chart-grid">${listaGraficos().map((g) => `<div class="chart-card ${g.ancho === 'completo' ? 'is-full' : ''}"><h4>${e(tituloG(g))}</h4>${dibujarG(g, res, g.ancho === 'completo' ? 980 : 480)}</div>`).join('')}</div>` : ''}

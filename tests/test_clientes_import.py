@@ -39,8 +39,9 @@ def _carpeta(nombre, excel=True, contenido_excel=None):
     app = os.path.join(TMP, nombre, "app")
     datos = os.path.join(TMP, nombre, "datos")
     os.makedirs(os.path.join(app, "Imagenes"), exist_ok=True)
+    shutil.copytree(os.path.join(BASE_DIR, "ui"), os.path.join(app, "ui"), dirs_exist_ok=True)
     os.makedirs(datos, exist_ok=True)
-    for archivo in ("main.py", "schema.sql", "certificado_pdf.py", "verificacion_certificados.py", "facturacion.py", "facturacion_pdf.py"):
+    for archivo in ["schema.sql", *(a for a in os.listdir(BASE_DIR) if a.endswith(".py"))]:
         shutil.copy(os.path.join(BASE_DIR, archivo), app)
     if contenido_excel is not None:
         with open(os.path.join(app, "Clientes.xlsx"), "wb") as f:

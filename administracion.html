@@ -422,11 +422,18 @@
             <select id="f_tipo" class="select">
               <option>ADMINISTRADOR</option>
               <option>SUPERVISOR</option>
+              <option value="SUPERVISOR_OBRA">SUPERVISOR DE OBRA</option>
               <option>JEFE DE AREA</option>
               <option>ASISTENTE</option>
               <option>OPERADOR</option>
               <option selected>CONSULTOR</option>
             </select>
+          </div>
+          <div class="field span2" id="obras-campo" hidden>
+            <label for="obras-buscar">Obras asignadas <span class="muted" id="obras-cuenta"></span></label>
+            <input id="obras-buscar" class="input" type="search" placeholder="Buscar por código o nombre" />
+            <div class="checks" id="obras-box" style="max-height:220px;overflow:auto;--chk-min:240px"></div>
+            <span class="help">En Operaciones ve solo los partes, equipos y actas de estas obras, sin precios ni importes y sin poder modificar nada. Podés sumarle Logística, Compras, Almacén y Mantenimiento: tildá abajo el módulo, sus paneles y sus acciones. En esos módulos no se filtra por obra y algunos paneles muestran costos. Facturación, Administración y Base de Datos no se aplican a este tipo.</span>
           </div>
           <details class="permission-section span2" open>
             <summary>1. Permisos por módulo</summary>
@@ -988,6 +995,31 @@
       return out;
     }
 
+    // Obras del Supervisor de obra. La selección vive en state.obras: el buscador solo filtra lo que se ve.
+    async function renderObras() {
+      const esObra = $("f_tipo").value === "SUPERVISOR_OBRA";
+      $("obras-campo").hidden = !esObra;
+      if (!esObra) return;
+      if (!state.centros) {
+        try { state.centros = await api("/admin/centros-costos"); } catch (err) { setMsg(String(err.message || err)); return; }
+      }
+      const q = $("obras-buscar").value.trim().toLowerCase();
+      const esc = SMG.escapeHtml;
+      $("obras-cuenta").textContent = `(${state.obras.size})`;
+      $("obras-box").innerHTML = state.centros
+        .filter((c) => !q || `${c.id} ${c.nombre}`.toLowerCase().includes(q))
+        .sort((a, b) => state.obras.has(b.id) - state.obras.has(a.id) || a.id - b.id)
+        .map((c) => `<label class="check"><input type="checkbox" data-obra="${c.id}" ${state.obras.has(c.id) ? "checked" : ""}> ${c.id} - ${esc(c.nombre)}</label>`).join("")
+        || '<span class="muted">Sin coincidencias.</span>';
+    }
+    $("f_tipo").addEventListener("change", renderObras);
+    $("obras-buscar").addEventListener("input", renderObras);
+    $("obras-box").addEventListener("change", (ev) => {
+      const id = Number(ev.target.dataset.obra);
+      if (ev.target.checked) state.obras.add(id); else state.obras.delete(id);
+      $("obras-cuenta").textContent = `(${state.obras.size})`;
+    });
+
     function fillForm(u = null) {
       state.editId = u ? u.id : null;
       $("f_nombre").value = u?.nombre_apellido || "";
@@ -1024,6 +1056,10 @@
         const id = Number(el.getAttribute("data-rol"));
         el.checked = !!u?.roles?.some((r) => Number(r.id) === id);
       });
+
+      state.obras = new Set((u?.centros_costos || []).map(Number));
+      $("obras-buscar").value = "";
+      renderObras();
 
       $("btn-save").textContent = u ? "Guardar cambios" : "Crear usuario";
       $("btn-cancel").style.display = u ? "inline-block" : "none";
@@ -1490,7 +1526,9 @@
         paneles: selectedPaneles(),
         acciones: selectedAcciones(),
         roles: selectedRoles(),
+        centros_costos: [...(state.obras || [])],
       };
+      if (payload.tipo_usuario === "SUPERVISOR_OBRA" && !payload.centros_costos.length) { setMsg("Asigná al menos una obra al supervisor."); return; }
 
       try {
         let r;

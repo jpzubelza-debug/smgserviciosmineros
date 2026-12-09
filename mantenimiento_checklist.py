@@ -381,6 +381,11 @@ def guardar_tipo(conn, datos, tipo_id=None):
     else:
         tipo_id = conn.execute("INSERT INTO mt_tipos_equipo (nombre, familia, neumaticos, auxilios, palabras_clave) VALUES (?, ?, ?, ?, ?)",
                                (nombre, familia, neum, aux, palabras)).lastrowid
+    if datos.get("familia_indicador"):
+        import supervisor_obra  # importa este módulo: se carga recién al usarlo
+        if datos["familia_indicador"] not in supervisor_obra.FAMILIAS:
+            mt._err("VALIDACION", "Forma de medir el rendimiento inválida.")
+        conn.execute("UPDATE mt_tipos_equipo SET familia_indicador = ? WHERE id = ?", (datos["familia_indicador"], tipo_id))
     if "modulos" in datos:
         conn.execute("DELETE FROM mt_tipo_equipo_modulos WHERE tipo_equipo_id = ?", (tipo_id,))
         for m in datos.get("modulos") or []:

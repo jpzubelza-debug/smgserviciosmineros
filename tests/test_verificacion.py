@@ -186,8 +186,14 @@ class A_Migracion(Base):
         # El arranque también crea las tablas del módulo Facturación (fac_*): son nuevas y no tocan las existentes.
         # Si la base ya trae el módulo, sus tablas fac_ conservan columnas y filas; solo pueden recibir al final las
         # columnas que Facturación declara en FAC_COLUMNAS (p. ej. el detalle de pagos previos de la v2).
-        self.assertEqual({t: h for t, h in HUELLAS_DESPUES.items() if t in HUELLAS_ANTES and not t.startswith("fac_")},
-                         {t: h for t, h in HUELLAS_ANTES.items() if not t.startswith("fac_")})
+        # vehiculos, centros_costos y mt_tipos_equipo reciben al final las columnas de la vista del Supervisor de obra.
+        con_columnas = ("vehiculos", "centros_costos", "mt_tipos_equipo")
+        for t, h in HUELLAS_ANTES.items():
+            if t in con_columnas:
+                cols, filas = HUELLAS_DESPUES[t]
+                self.assertTrue((cols[:len(h[0])], [f[:len(h[0])] for f in filas]) == (h[0], h[1]), f"cambiaron datos previos de {t}")
+            elif not t.startswith("fac_"):
+                self.assertTrue(HUELLAS_DESPUES[t] == h, f"cambió la tabla {t}")
         for t, (columnas, filas) in HUELLAS_ANTES.items():
             if t.startswith("fac_"):
                 cols_despues, filas_despues = HUELLAS_DESPUES[t]
@@ -195,7 +201,7 @@ class A_Migracion(Base):
                 self.assertTrue(set(cols_despues[len(columnas):]) <= {c for c, _ in main.fac.FAC_COLUMNAS.get(t, ())}, t)
                 self.assertEqual([f[:len(columnas)] for f in filas_despues], filas, f"cambiaron filas de {t}")
         # Tablas nuevas permitidas: Facturación (fac_*) y Actas de Medición (am_*).
-        self.assertTrue(all(t.startswith(("fac_", "am_")) for t in set(HUELLAS_DESPUES) - set(HUELLAS_ANTES)))
+        self.assertTrue(all(t.startswith(("fac_", "am_", "usuario_centros_costos")) for t in set(HUELLAS_DESPUES) - set(HUELLAS_ANTES)))
         with _db() as conn:
             esquema = sorted(map(tuple, conn.execute("SELECT type, name, sql FROM sqlite_master")))
             main.migrar_verificacion_certificados(conn)

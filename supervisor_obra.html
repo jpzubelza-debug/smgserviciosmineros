@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="es" data-rol="supervisor-obra">
+<head>
+  <meta charset="utf-8">
+  <meta name="google" content="notranslate">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mis obras · SMG</title>
+  <link rel="icon" href="/Imagenes/smg-icono-192.png">
+  <link rel="stylesheet" href="/ui/app.css">
+  <script src="/ui/shell.js"></script>
+  <style>
+    .so-dato { font-weight: 700; letter-spacing: .08em; }
+    .so-filtros { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-end; padding: var(--s3) var(--s4); }
+    .so-filtros .field { min-width: 150px; }
+    .so-filtros .so-obra { flex: 1 1 240px; max-width: 420px; }
+    .so-atajos { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+    .so-rango { margin-left: auto; color: var(--text-muted); font-size: 12px; padding-bottom: 8px; }
+    .so-unidad { font-size: 14px; font-weight: 500; color: var(--text-muted); letter-spacing: 0; }
+    .so-ficha { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; padding: var(--s3) var(--s4); }
+    .so-ficha .so-der { margin-left: auto; display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+    .so-dos { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: var(--s4); align-items: start; }
+    .so-lista { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+    .so-lista li { display: flex; gap: var(--s3); align-items: baseline; padding: var(--s2) 0; border-bottom: 1px solid var(--border); }
+    .so-lista li:last-child { border-bottom: 0; }
+    .so-lista .so-val { margin-left: auto; font-weight: 600; white-space: nowrap; }
+    .tbl tbody tr.so-fila { cursor: pointer; }
+    .tbl tbody tr.so-fila[aria-selected="true"] td { background: var(--accent-soft); }
+    .so-barra { display: grid; grid-template-columns: 72px 1fr 110px; gap: var(--s3); align-items: center; padding: 6px 0; }
+    .so-barra > div { background: var(--surface-2); border-radius: 6px; height: 18px; overflow: hidden; }
+    .so-barra i { display: block; height: 100%; background: var(--accent); border-radius: 6px; }
+    .so-barra > span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+    /* Línea con área: el SVG es decorativo; lo que se enfoca y se lee son los botones de encima */
+    .so-graf { display: grid; grid-template-columns: 48px 1fr; gap: 0 var(--s2); }
+    .so-ejey { position: relative; height: 200px; color: var(--text-faint); font-size: 11px; }
+    .so-ejey span { position: absolute; right: 0; transform: translateY(-50%); }
+    .so-area { position: relative; height: 200px; }
+    .so-area svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .so-zonas { position: absolute; inset: 0; display: flex; }
+    .so-zonas button { flex: 1 1 0; min-width: 0; padding: 0; border: 0; background: transparent; cursor: crosshair; }
+    .so-zonas button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .so-punto { position: absolute; width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; border-radius: 50%; background: var(--surface); border: 2.5px solid var(--accent); pointer-events: none; }
+    .so-guia { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--border-strong); pointer-events: none; }
+    .so-globo { position: absolute; transform: translate(-50%, calc(-100% - 12px)); padding: 6px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface-2); font-size: 12px; font-weight: 600; white-space: nowrap; pointer-events: none; z-index: 2; }
+    .so-ejex { grid-column: 2; position: relative; height: 22px; color: var(--text-faint); font-size: 11px; }
+    .so-ejex span { position: absolute; top: 6px; transform: translateX(-50%); white-space: nowrap; }
+    .so-print { display: none; }
+    @media (min-width: 1280px) { #so-raiz .kpis { grid-template-columns: repeat(6, minmax(0, 1fr)); } #so-raiz .kpi-value { font-size: 24px; } }
+    @media (max-width: 640px) { #so-raiz .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media print {
+      :root { --bg: #fff; --surface: #fff; --surface-2: #f4f6f9; --surface-3: #eef2f7; --border: #cbd5e1; --border-strong: #94a3b8; --text: #111; --text-muted: #444; --text-faint: #555;
+              --accent: #1d4ed8; --accent-soft: #eef2ff; --success-soft: #fff; --success-text: #15803d; --warning-soft: #fff; --warning-text: #b45309; color-scheme: light; }
+      .sidebar, .topbar, .so-filtros, .so-noprint, .scrim { display: none !important; }
+      .app, .main, .content { display: block !important; margin: 0 !important; padding: 0 !important; }
+      .card { break-inside: avoid; box-shadow: none; } .stack > * { margin-bottom: 12px; }
+      .table-scroll { overflow: visible; }
+      .callout.info { color: #1e3a8a; }
+      .so-print { display: block; margin: 0 0 12px; font-size: 12px; }
+      .so-print b.prelim { display: inline-block; border: 1.5px solid #b45309; color: #b45309; padding: 3px 8px; }
+      @page { size: landscape; margin: 12mm; }
+    }
+  </style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar" aria-label="Navegación principal"></aside>
+  <div class="main">
+    <header class="topbar" id="topbar"></header>
+    <main class="content"><div class="stack" id="so-raiz" aria-live="off"><p class="muted">Cargando…</p></div></main>
+  </div>
+</div>
+<script src="/operaciones/supervisor-obra.js"></script>
+</body>
+</html>
