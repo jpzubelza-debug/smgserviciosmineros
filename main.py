@@ -199,7 +199,7 @@ CONTINGENCY_PANELS = {
     "logistica": ["dashboard", "solicitud_viaje", "asignar_recursos", "vehiculos", "personal", "ordenes_salida", "gestion_operativa"],
     "almacen": ["dashboard", "catalogos", "productos", "ingresos_salidas", "documentos", "movimientos", "inventario"],
     "compras": ["dashboard", "solicitud_compra", "solicitudes_emitidas", "emision_orden_compra", "ordenes_compra_emitidas", "proveedores"],
-    "operaciones": ["dashboard", "tarja_general", "carga_partes_diarios", "centros_costos", "seguimiento_cliente", "actas_medicion"],
+    "operaciones": ["dashboard", "tarja_general", "carga_partes_diarios", "centros_costos", "seguimiento_cliente", "actas_medicion", "combustible"],
     "rrhh": ["dashboard"],
     "mantenimiento": ["novedades", "ordenes", "checklist", "equipos", "preventivo", "indicadores", "configuracion"],
     "dashboard_ejecutivo": ["dashboard"],
@@ -2457,6 +2457,7 @@ def init_sqlite():
                 migrar_verificacion_certificados(conn)
                 migrar_facturacion(conn)
                 migrar_actas_medicion(conn)
+                migrar_combustible(conn)
                 migrar_personal_funciones(conn)
                 migrar_hs_compensables(conn)
                 migrar_tarja(conn)
@@ -3144,6 +3145,7 @@ def reconciliar_gestion_operativa_cerradas(conn):
 
 from facturacion import migrar_facturacion  # noqa: E402  (tablas fac_*; ver facturacion.py)
 from actas_medicion import migrar as migrar_actas_medicion  # noqa: E402  (tablas am_mediciones*; ver actas_medicion.py)
+from combustible import migrar as migrar_combustible  # noqa: E402  (tablas combustible_*; ver combustible.py)
 from tarja import migrar as migrar_tarja  # noqa: E402  (tablas tarja_*; ver tarja.py)
 import personal_funciones  # noqa: E402  (catálogo Función / Rol del personal)
 from personal_funciones import migrar as migrar_personal_funciones  # noqa: E402
@@ -8171,6 +8173,8 @@ async def crear_centro_costo(request: Request, payload: dict = Body(...)):
                  datos["fecha_fin_real"], datos["estado"], datos["moneda"], datos["importe_contratado"],
                  datos["presupuesto"], datos["observaciones"], datos["provincia"]),
             )
+            if payload.get("combustible_provisto_cliente"):
+                conn.execute("UPDATE centros_costos SET combustible_provisto_cliente = 1 WHERE id = ?", (id_centro,))
             conn.commit()
         except sqlite3.IntegrityError:
             raise HTTPException(status_code=400, detail="El ID o el nombre del Centro de Costos ya existe.")
@@ -8230,6 +8234,9 @@ async def editar_centro_costo(request: Request, id_centro: int, payload: dict = 
             # La provincia solo se modifica si el formulario la envía (los formularios previos no la conocen).
             if "provincia" in payload:
                 conn.execute("UPDATE centros_costos SET provincia = ? WHERE id = ?", (datos["provincia"], id_centro))
+            if "combustible_provisto_cliente" in payload:
+                conn.execute("UPDATE centros_costos SET combustible_provisto_cliente = ? WHERE id = ?",
+                             (1 if payload["combustible_provisto_cliente"] else 0, id_centro))
             conn.commit()
         except sqlite3.IntegrityError:
             raise HTTPException(status_code=400, detail="Ya existe un Centro de Costos con ese nombre.")
@@ -18837,6 +18844,7 @@ def operaciones_dashboard_partes(
                 params_opc,
             )],
         }
+        combustible_pendiente = combustible.pendientes(conn)
 
     return {
         "ok": True,
@@ -18851,6 +18859,7 @@ def operaciones_dashboard_partes(
         "pendientes": pendientes,
         "recientes": recientes,
         "opciones": opciones,
+        "combustible": combustible_pendiente,
     }
 
 
@@ -19042,6 +19051,120 @@ async def am_cert_vincular(request: Request, seguimiento_id: int, acta_id: int):
 def am_cert_acta_de(request: Request, seguimiento_id: int, certificado_id: int):
     _cert_requiere(request, "consultar")
     return _am_ejecutar(lambda conn: am.acta_de_certificado(conn, certificado_id) or {}, escritura=False)
+
+
+# ============================================================================
+# Operaciones › Combustible: entregas del cliente, consumo de los partes, cierre valorizado y descuento en el acta.
+# Lógica en combustible.py (errores am.AmError, como las actas); pantalla en combustible.js.
+# ============================================================================
+import combustible  # noqa: E402
+
+CB_API = "/api/combustible"
+CB_JS_PATH = os.path.join(BASE_DIR, "combustible.js")
+
+
+def _cb_requiere(request: Request, accion: str):
+    return _requiere_accion(request, "operaciones", combustible.PANEL, accion)
+
+
+@app.get("/operaciones/combustible.js")
+def cb_script(request: Request):
+    _requiere_modulo(request, "operaciones")
+    return FileResponse(CB_JS_PATH, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@app.get(CB_API + "/opciones")
+def cb_opciones(request: Request):
+    _cb_requiere(request, "consultar")
+    return _am_ejecutar(combustible.opciones, escritura=False)
+
+
+@app.get(CB_API + "/periodo")
+def cb_periodo(request: Request, cc: int, desde: str, hasta: str):
+    _cb_requiere(request, "consultar")
+    return _am_ejecutar(lambda conn: combustible.vista(conn, cc, desde, hasta), escritura=False)
+
+
+@app.get(CB_API + "/excel")
+def cb_excel(request: Request, cc: int, desde: str, hasta: str):
+    _cb_requiere(request, "consultar")
+
+    def op(conn):
+        contenido, nombre = combustible.exportar_excel(conn, cc, desde, hasta)
+        return Response(contenido, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+    return _am_ejecutar(op, escritura=False)
+
+
+@app.post(CB_API + "/entregas")
+async def cb_entrega_crear(request: Request):
+    perfil = _cb_requiere(request, "cargar")
+    datos = await _am_json(request)
+    return _am_ejecutar(lambda conn: combustible.guardar_entrega(conn, datos, perfil["usuario"]))
+
+
+@app.put(CB_API + "/entregas/{entrega_id}")
+async def cb_entrega_modificar(request: Request, entrega_id: int):
+    perfil = _cb_requiere(request, "cargar")
+    datos = await _am_json(request)
+    return _am_ejecutar(lambda conn: combustible.guardar_entrega(conn, datos, perfil["usuario"], entrega_id))
+
+
+@app.delete(CB_API + "/entregas/{entrega_id}")
+def cb_entrega_eliminar(request: Request, entrega_id: int):
+    perfil = _cb_requiere(request, "cargar")
+    return _am_ejecutar(lambda conn: combustible.eliminar_entrega(conn, entrega_id, perfil["usuario"]))
+
+
+@app.post(CB_API + "/periodos")
+async def cb_periodo_abrir(request: Request):
+    perfil = _cb_requiere(request, "cargar")
+    d = await _am_json(request)
+    return _am_ejecutar(lambda conn: combustible.abrir(conn, int(d.get("centro_costo_id") or 0), d.get("desde"), d.get("hasta"),
+                                                       perfil["usuario"], d.get("saldo_inicial_litros")))
+
+
+@app.delete(CB_API + "/periodos/{periodo_id}")
+def cb_periodo_eliminar(request: Request, periodo_id: int):
+    perfil = _cb_requiere(request, "cargar")
+    return _am_ejecutar(lambda conn: combustible.eliminar_periodo(conn, periodo_id, perfil["usuario"]))
+
+
+@app.put(CB_API + "/periodos/{periodo_id}/saldo-inicial")
+async def cb_periodo_saldo(request: Request, periodo_id: int):
+    perfil = _cb_requiere(request, "cargar")
+    d = await _am_json(request)
+    return _am_ejecutar(lambda conn: combustible.cambiar_saldo_inicial(conn, periodo_id, d.get("litros"), perfil["usuario"]))
+
+
+@app.post(CB_API + "/periodos/{periodo_id}/cerrar")
+async def cb_periodo_cerrar(request: Request, periodo_id: int):
+    perfil = _cb_requiere(request, "cerrar")
+    datos = await _am_json(request)
+    return _am_ejecutar(lambda conn: combustible.cerrar(conn, periodo_id, datos, perfil["usuario"]))
+
+
+@app.post(CB_API + "/periodos/{periodo_id}/reabrir")
+def cb_periodo_reabrir(request: Request, periodo_id: int):
+    perfil = _cb_requiere(request, "cerrar")
+    return _am_ejecutar(lambda conn: combustible.reabrir(conn, periodo_id, perfil["usuario"]))
+
+
+@app.post(CB_API + "/periodos/{periodo_id}/imputar")
+async def cb_periodo_imputar(request: Request, periodo_id: int):
+    perfil = _cb_requiere(request, "cerrar")
+    d = await _am_json(request)
+    return _am_ejecutar(lambda conn: combustible.imputar(conn, periodo_id, int(d.get("acta_id") or 0), perfil["usuario"]))
+
+
+@app.put(CB_API + "/periodos/{periodo_id}/descuento")
+async def cb_periodo_descuento(request: Request, periodo_id: int):
+    """importe: número = descuento manual; null = volver al automático."""
+    perfil = _cb_requiere(request, "cerrar")
+    d = await _am_json(request)
+    if "importe" not in d:
+        raise HTTPException(status_code=400, detail="Falta el importe del descuento.")
+    return _am_ejecutar(lambda conn: combustible.cambiar_descuento(conn, periodo_id, d["importe"], perfil["usuario"]))
 
 
 # ============================================================================

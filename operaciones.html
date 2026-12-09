@@ -67,6 +67,38 @@
     #tabla-horas-maquinas td.pd-n .i { color: #f87171; width: 14px; height: 14px; vertical-align: -2px; margin-right: 2px; }
     #btn-inconsistencias { border-color: rgba(239, 68, 68, .55); color: #fca5a5; }
     #btn-inconsistencias[aria-pressed="true"] { background: rgba(239, 68, 68, .2); color: #fff; }
+    /* Panel con la tarjeta de combustible (9 KPI): 3 por fila desde 1024px, los 9 juntos desde 1800px */
+    @media (min-width: 1024px) { #opd-kpis.kpis-9 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (min-width: 1800px) { #opd-kpis.kpis-9 { grid-template-columns: repeat(9, minmax(0, 1fr)); } }
+    /* Combustible (combustible.js) */
+    #cb-root { display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
+    #cb-root :is(.kpi-value, .tbl td.num, .input.num, .cb-valor, .cb-importe) { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    #cb-root .kpi-value { font-size: 20px; }
+    #cb-root .kpis-tight { grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: var(--s3); }
+    #cb-root .toolbar .chip-select { max-width: min(340px, 100%); }
+    #cb-root :is(.input, .textarea, .seg button):disabled { opacity: .5; cursor: not-allowed; }
+    #cb-root .cb-importe :is(.btn, .chip) { font-family: var(--font); }
+    #cb-root .input.num { text-align: right; }
+    #cb-root .callout { margin-bottom: 0; }
+    #cb-root .card-body :is(.callout, #cb-c-nota) + .head-actions { margin-top: var(--s4); }
+    #cb-root .cb-n { width: 20px; height: 20px; border-radius: 5px; display: inline-grid; place-items: center; background: var(--accent-soft); color: #93C5FD; font-size: 11px; }
+    #cb-root .cb-scroll { max-height: 420px; min-height: 0; }
+    #cb-root .tbl tr.cb-arrastre td { background: var(--accent-soft); color: var(--text-muted); font-style: italic; }
+    #cb-root .tbl tr.is-editing td { padding: 0 var(--s2); }
+    #cb-root .tbl td .input { width: 100%; }
+    #cb-root .cb-pie td { position: static; }
+    #cb-root .kpi.cb-ok .kpi-value, #cb-root .cb-valor.bien { color: var(--success-text); }
+    #cb-root .cb-valor.mal, #cb-root .cb-resta { color: var(--danger-text); }
+    #cb-root .cb-cierre { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: var(--s3); }
+    #cb-root .cb-caja { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-card); font-size: 12px; min-width: 0; }
+    #cb-root .cb-caja.calc { border-style: dashed; background: transparent; }
+    #cb-root .cb-caja label { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 22px; color: var(--text-muted); font-weight: 500; }
+    #cb-root .cb-valor { font-size: 18px; font-weight: 500; line-height: 32px; }
+    #cb-root .cb-linea { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); flex-wrap: wrap; padding: var(--s3); border-bottom: 1px solid var(--border); }
+    #cb-root .cb-linea small { display: block; margin-top: 2px; color: var(--text-muted); font-size: 12px; font-weight: 400; }
+    #cb-root .cb-linea.total { border: 1px solid var(--border-strong); border-radius: var(--r-card); background: var(--surface-2); margin-top: var(--s3); font-weight: 600; }
+    #cb-root .cb-importe { display: flex; align-items: center; gap: var(--s2); font-size: 14px; }
+    #cb-root .cb-linea.total .cb-importe { font-size: 19px; }
   </style>
 </head>
 
@@ -361,6 +393,9 @@
           </div>
         </section>
       </section>
+
+      <!-- ================================================================ Combustible (combustible.js) -->
+      <section class="stack" data-vista="combustible" id="panel-combustible" hidden><div id="cb-root"></div></section>
 
       <!-- ================================================================ Tarja general (tarja.js) -->
       <section class="stack" data-vista="tarja" id="panel-tarja" translate="no" hidden>
@@ -687,6 +722,7 @@
         <span></span>
         <label class="field"><span>Importe contratado</span><input class="input num" type="number" step="0.01" id="inp-centro-costo-importe"></label>
         <label class="field"><span>Presupuesto</span><input class="input num" type="number" step="0.01" id="inp-centro-costo-presupuesto"></label>
+        <label class="check span2"><input type="checkbox" id="inp-centro-costo-combustible">Combustible provisto por el cliente</label>
       </div>
     </fieldset>
     <fieldset>
@@ -1008,6 +1044,7 @@
     { t: 'Responsable', w: 180, v: (f) => ccTexto(f.responsable_id) },
     { t: 'Contrato', w: 140, v: (f) => ccTexto(f.contrato) },
     { t: 'Orden de compra', w: 140, c: 'mono', v: (f) => ccTexto(f.orden_compra) },
+    { t: 'Combustible', w: 120, v: (f) => (Number(f.combustible_provisto_cliente) === 1 ? '<span class="chip chip-accent">Del cliente</span>' : '<span class="muted">—</span>') },
     { t: 'Observaciones', w: 220, v: (f) => ccTexto(f.observaciones) },
     { t: 'Creado', w: 104, v: (f) => ccFechaUtc(f.created_at) },
     { t: 'Actualizado', w: 112, v: (f) => ccFechaUtc(f.updated_at) },
@@ -1098,6 +1135,7 @@
     document.getElementById('inp-centro-costo-importe').value = fila.importe_contratado || 0;
     document.getElementById('inp-centro-costo-presupuesto').value = fila.presupuesto || 0;
     document.getElementById('inp-centro-costo-observaciones').value = fila.observaciones || '';
+    document.getElementById('inp-centro-costo-combustible').checked = Number(fila.combustible_provisto_cliente) === 1;
     document.getElementById('btn-guardar-centro-costo').textContent = 'Guardar cambios';
     document.getElementById('cc-drawer-titulo').textContent = `Centro de costos ${fila.id}`;
     document.getElementById('cc-drawer-sub').textContent = fila.nombre || '';
@@ -1128,6 +1166,7 @@
       if (input) input.value = '';
     });
     document.getElementById('inp-centro-costo-estado').value = 'Planificación';
+    document.getElementById('inp-centro-costo-combustible').checked = false;
     document.getElementById('inp-centro-costo-moneda').value = 'USD';
     document.getElementById('btn-guardar-centro-costo').textContent = 'Crear centro de costos';
     document.getElementById('cc-drawer-titulo').textContent = 'Nuevo centro de costos';
@@ -1212,7 +1251,8 @@
           moneda: document.getElementById('inp-centro-costo-moneda').value,
           importe_contratado: document.getElementById('inp-centro-costo-importe').value || 0,
           presupuesto: document.getElementById('inp-centro-costo-presupuesto').value || 0,
-          observaciones: document.getElementById('inp-centro-costo-observaciones').value
+          observaciones: document.getElementById('inp-centro-costo-observaciones').value,
+          combustible_provisto_cliente: document.getElementById('inp-centro-costo-combustible').checked
         })
       });
       const data = await res.json();
@@ -3459,17 +3499,18 @@
 </script>
 <script>
   // ===== Operaciones: navegación por vistas (hash), drawers/diálogos y combobox =====
-  // Cada sección tiene su URL: #panel · #partes (#partes/historial) · #tarja (#tarja/movimientos) · #seguimiento · #certificados · #actas · #centros
+  // Cada sección tiene su URL: #panel · #partes (#partes/historial) · #combustible · #tarja (#tarja/movimientos) · #seguimiento · #certificados · #actas · #centros
   const OP_VISTAS = {
     panel: { el: 'panel-dashboard', puede: () => opPuede('dashboard', 'ver'), abrir: () => window.opdAbrir && window.opdAbrir() },
     partes: { el: 'panel-carga-partes', puede: () => opTienePanel('carga_partes_diarios'), abrir: (sub) => opPartesVista(sub) },
+    combustible: { el: 'panel-combustible', puede: () => opTienePanel('combustible'), abrir: () => window.cbAbrir && window.cbAbrir() },
     tarja: { el: 'panel-tarja', puede: () => opTienePanel('tarja_general'), abrir: (sub) => (sub === 'movimientos' ? window.tjmAbrir && window.tjmAbrir() : window.tjAbrir && window.tjAbrir()) },
     seguimiento: { el: 'panel-seguimiento-cliente', puede: () => opTienePanel('seguimiento_cliente'), abrir: (sub, interna) => opSegVista(sub, interna), siempre: true },
     certificados: { el: 'panel-certificados-cliente', puede: () => opTienePanel('seguimiento_cliente'), abrir: null },
     actas: { el: 'panel-actas-medicion', puede: () => opTienePanel('actas_medicion'), abrir: () => window.amAbrir && window.amAbrir() },
     centros: { el: 'panel-centros-costos', puede: () => opTienePanel('centros_costos'), abrir: (sub) => { if (window.ccdVista) window.ccdVista(sub); if (sub !== 'dotacion') cargarCentrosCostosPanel(); } },
   };
-  const OP_ORDEN = ['panel', 'partes', 'tarja', 'seguimiento', 'actas', 'centros'];
+  const OP_ORDEN = ['panel', 'partes', 'combustible', 'tarja', 'seguimiento', 'actas', 'centros'];
   const opNav = { vista: null, sub: '', interna: false, listo: false };
 
   function opLeerRuta() {
@@ -5099,6 +5140,10 @@
       const k = d.kpis;
       const a = d.app_operadores;
       const pct = k.pct_controlados;
+      const cb = d.combustible;
+      const verCb = opTienePanel('combustible') && cb;
+      const gasoil = `${n0.format(k.gasoil)} l de gasoil`;
+      el('opd-kpis').classList.toggle('kpis-9', !!(verCb && cb.centros));
       el('opd-kpis').innerHTML = [
         kpi({ lbl: 'Partes cargados', val: n0.format(k.partes), sub: `${n0.format(k.cargados_hoy)} cargados hoy · ${k.dias} días con partes`, accion: 'todos' }),
         kpi({
@@ -5115,7 +5160,11 @@
         kpi({ lbl: 'Equipos', val: n0.format(k.equipos), sub: 'Con partes en el período', accion: 'ver:equipos' }),
         kpi({ lbl: 'Obras', val: n0.format(k.obras), sub: 'Centros de costos', accion: 'ver:obras' }),
         kpi({ lbl: 'Operadores', val: n0.format(k.operadores), sub: `${n0.format(a.con_pin)} con PIN · ${n0.format(a.accedieron_7d)} entraron en 7 días`, accion: 'ver:operadores' }),
-        kpi({ lbl: 'Km recorridos', val: n0.format(k.km), unidad: 'km', sub: k.gasoil ? `${n0.format(k.gasoil)} l de gasoil` : 'Sin gasoil cargado' }),
+        kpi({ lbl: 'Km recorridos', val: n0.format(k.km), unidad: 'km', sub: !k.gasoil ? 'Sin gasoil cargado' : verCb ? `<a class="kpi-link" href="#combustible">${gasoil}</a>` : gasoil }),
+        verCb && cb.centros ? kpi({
+          lbl: 'Períodos sin cerrar', val: n0.format(cb.vencidos), clase: cb.vencidos ? 'is-warning' : '', accion: 'combustible',
+          sub: cb.vencidos ? `Combustible: falta la liquidación del cliente · ${n0.format(cb.en_curso)} en curso` : `Combustible · ${n0.format(cb.en_curso)} en curso`,
+        }) : '',
       ].join('');
     }
 
@@ -5319,7 +5368,10 @@
 
     // ---- Eventos -----------------------------------------------------------
     function accion(a) {
-      if (a === 'pendientes' || a === 'controlados') aplicar({ estado: a });
+      if (a === 'combustible') {
+        const p = pd.datos.combustible.primero;
+        location.hash = p ? `#combustible?cc=${p.centro_costo_id}&desde=${p.desde}&hasta=${p.hasta}` : '#combustible';
+      } else if (a === 'pendientes' || a === 'controlados') aplicar({ estado: a });
       else if (a === 'todos') aplicar({ estado: '' });
       else if (a.startsWith('ver:')) {
         pd.desglose = a.slice(4);
@@ -5579,6 +5631,7 @@
   })();
 </script>
 <script src="/operaciones/actas-medicion.js"></script>
+<script src="/operaciones/combustible.js"></script>
 <script src="/operaciones/tarja.js"></script>
 <script src="/operaciones/dotacion.js"></script>
 <script src="/ui/tabla-filas.js"></script>

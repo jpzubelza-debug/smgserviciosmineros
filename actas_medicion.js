@@ -6,7 +6,7 @@
 (() => {
   'use strict';
   const API = '/api/actas-medicion';
-  const AM = { opciones: null, filtroSeg: '', ed: null, res: null, sucio: false, ocupado: false, timer: null, acomodar: false, timerG: null };
+  const AM = { comb: null, opciones: null, filtroSeg: '', ed: null, res: null, sucio: false, ocupado: false, timer: null, acomodar: false, timerG: null };
 
   // ---------------------------------------------------------------- utilidades
   const $ = (id) => document.getElementById(id);
@@ -152,6 +152,7 @@
       fecha: new Date().toISOString().slice(0, 10), campo_cantidad: 'total_hs', columnas: [], observaciones: '', equipos: [], certificados: [],
       metas: [], graficos: null };
     AM.res = null;
+    AM.comb = null;
     AM.acomodar = false;
     AM.sucio = false;
     renderActa();
@@ -168,6 +169,7 @@
     };
     if (a.graficos_defecto) GRAFICOS_DEFECTO = a.graficos_defecto;
     AM.res = a.resultado;
+    AM.comb = a.combustible || null;
     AM.sucio = false;
     renderActa();
   }
@@ -413,11 +415,37 @@
       $('am-res').style.opacity = '0.5';
       try {
         AM.res = await api(`${API}/vista-previa`, 'POST', payload());
+        AM.comb = AM.res.combustible || null;
         renderEquipos();
         actualizarMetas();
         renderResultado();
       } catch (err) { toast(err.message, 'error'); } finally { if ($('am-res')) $('am-res').style.opacity = ''; }
     }, 350);
+  }
+
+  // Combustible provisto por el cliente (Operaciones › Combustible): descuento y neto del acta. Acá solo se muestra.
+  const combLink = (p, txt) => (AM.imprimiendo || !opTienePanel('combustible') ? e(txt)
+    : `<a class="kpi-link" href="#combustible?cc=${AM.comb.centro_costo_id}&desde=${p.desde}&hasta=${p.hasta}">${e(txt)}</a>`);
+  const combPeriodos = () => AM.comb.periodos.map((p) => combLink(p, `período ${fFecha(p.desde)} al ${fFecha(p.hasta)}`)).join(', ');
+  const combPendiente = () => !!AM.comb && ['abierto', 'sin_imputar'].includes(AM.comb.situacion);
+  function filasCombustible(res, conMeta) {
+    const c = AM.comb;
+    if (!c || c.situacion !== 'imputado') return '';
+    const p = c.periodos[0];
+    const cola = conMeta ? '<td colspan="2"></td>' : '';
+    return `<tr id="am-comb-fila"><td colspan="6">Combustible provisto por el cliente · ${nf(p.litros_liquidados)} l · ${combPeriodos()}${c.manual === null ? '' : ` <span class="chip chip-warn">editado</span> <span class="muted">automático: ${money(c.automatico)}</span>`}</td><td class="num">− ${money(c.aplicado)}</td>${cola}</tr>
+      <tr class="tot"><td colspan="6">Neto a facturar</td><td class="num" id="am-neto">${money(Math.round((res.total_importe - c.aplicado) * 100) / 100)}</td>${cola}</tr>`;
+  }
+  function avisoCombustible() {
+    const c = AM.comb;
+    if (!c) return '';
+    const caja = (tipo, t) => `<div class="callout ${tipo}" style="margin:12px 0 0" id="am-comb-aviso">${AM.imprimiendo ? '' : ic(tipo === 'info' ? 'info' : 'alert')}<div>${t}</div></div>`;
+    if (c.situacion === 'abierto') return caja('warn', `<b>Neto provisorio:</b> el combustible del cliente todavía no está cerrado (${combPeriodos()}) y falta descontarlo.`);
+    if (c.situacion === 'sin_imputar') return caja('warn', `El combustible del cliente está cerrado, pero su descuento no está en esta acta (${combPeriodos()}). Impútelo desde Combustible.`);
+    if (c.situacion === 'en_otra_acta') return caja('info', `El descuento de combustible de estas fechas está en el acta ${e(c.actas.join(', '))}.`);
+    if (c.situacion === 'sin_periodo') return caja('warn', 'En esta obra el combustible lo provee el cliente y no hay un período de combustible cargado en estas fechas.');
+    const obs = c.periodos[0].observacion_cierre;
+    return obs ? caja('info', `Observación del cierre de combustible: ${e(obs)}`) : '';
   }
 
   function tablaResumen(res) {
@@ -428,7 +456,7 @@
         <td class="num"><b>${nf(i.cantidad_periodo)}</b></td><td class="num">${money(i.precio)}</td><td class="num">${money(i.importe)}</td>
         ${conMeta ? `<td class="num">${i.minimo == null ? '—' : nf(i.minimo)} / ${i.objetivo == null ? '—' : nf(i.objetivo)}</td><td>${chipMeta(i)}</td>` : ''}</tr>`).join('')
       || `<tr><td colspan="${n}" class="muted">Ningún equipo tiene ítem de la OC asignado.</td></tr>`}</tbody>
-      ${res.items_oc.length ? `<tfoot><tr class="tot"><td colspan="6">Total</td><td class="num">${money(res.total_importe)}</td>${conMeta ? '<td colspan="2"></td>' : ''}</tr></tfoot>` : ''}</table></div>`;
+      ${res.items_oc.length ? `<tfoot><tr class="tot"><td colspan="6">Total</td><td class="num">${money(res.total_importe)}</td>${conMeta ? '<td colspan="2"></td>' : ''}</tr>${filasCombustible(res, conMeta)}</tfoot>` : ''}</table></div>${avisoCombustible()}`;
   }
 
   function tablaIndicadores(res) {
@@ -861,7 +889,8 @@
     const d = AM.ed;
     const sinItem = d.equipos.filter((x) => !x.item_oc_cliente_id).map((x) => x.ci);
     const aviso = sinItem.length ? `\n\nAtención: ${sinItem.join(', ')} no tienen ítem de la OC y no se certifican.` : '';
-    if (!confirm(`Al cerrar, el acta guarda el resultado y queda lista para precargar el certificado. Los cambios posteriores en los partes no la afectan.${aviso}\n\n¿Cerrar el acta?`)) return;
+    const avisoComb = combPendiente() ? '\n\nAtención: falta descontar el combustible provisto por el cliente. El neto es provisorio: conviene cerrar primero el período de combustible.' : '';
+    if (!confirm(`Al cerrar, el acta guarda el resultado y queda lista para precargar el certificado. Los cambios posteriores en los partes no la afectan.${aviso}${avisoComb}\n\n¿Cerrar el acta?`)) return;
     ejecutar(async () => {
       await api(`${API}/actas/${d.id}`, 'PUT', payload());
       await api(`${API}/actas/${d.id}/cerrar`, 'POST');
@@ -904,7 +933,9 @@
     encabezado();
     try {
       if (!AM.opciones) AM.opciones = await api(`${API}/opciones`);
-      if (AM.ed && AM.ed.id) await abrirActa(AM.ed.id); else await vistaLista();
+      const pedida = Number(new URLSearchParams(location.hash.split('?')[1] || '').get('acta')); // enlace desde Combustible
+      if (pedida) { history.replaceState(null, '', '#actas'); await abrirActa(pedida); }
+      else if (AM.ed && AM.ed.id) await abrirActa(AM.ed.id); else await vistaLista();
     } catch (err) { $('am-body').innerHTML = `<div class="callout bad">${ic('alert')}<div>${e(err.message)}</div></div>`; }
   };
 
@@ -935,12 +966,16 @@
         ed.desde = p.periodo_desde;
         ed.hasta = p.periodo_hasta;
         ed.observaciones = ed.observaciones && !ed.observaciones.includes(p.observaciones) ? `${ed.observaciones}\n${p.observaciones}` : (ed.observaciones || p.observaciones);
+        // El descuento de combustible del acta entra como un descuento más (editable); se reemplaza si ya se había precargado.
+        ed.descuentos = ed.descuentos.filter((x) => !String(x.descripcion || '').startsWith('Combustible provisto por el cliente'))
+          .concat(p.descuentos.map((x) => ({ ...x, porcentaje: '', importe: String(x.importe) })));
         ed.amActaId = p.acta_id;
         cerrarModal();
         certRenderEditor();
         certCalcular();
         const avisos = [];
         if (!p.lineas.length) avisos.push('ningún equipo del acta tiene ítem de la OC');
+        if (p.combustible_pendiente) avisos.push('falta descontar el combustible provisto por el cliente');
         if (p.items_sin_vinculo.length) avisos.push(`equipos sin ítem de la OC: ${p.items_sin_vinculo.join(', ')}`);
         toast(`Precargado desde el acta N° ${p.numero}.${avisos.length ? ` Atención: ${avisos.join('; ')}.` : ''}`, avisos.length ? 'warning' : 'success');
       } catch (err) { toast(err.message, 'error'); }

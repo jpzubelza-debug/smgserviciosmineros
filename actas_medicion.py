@@ -326,12 +326,19 @@ def _cc_de_parte(p, centros):
     return None
 
 
-def _partes_periodo(conn, desde, hasta, cis=None):
-    """Partes con fecha dentro del período (acepta fechas ISO o dd/mm/aaaa). cis: lista de CI o None (todos)."""
+def _partes_periodo(conn, desde, hasta, cis=None, cc=None):
+    """Partes con fecha dentro del período (acepta fechas ISO o dd/mm/aaaa). cis: lista de CI o None (todos). cc: solo ese centro de costos."""
     d0, d1 = parse_fecha(desde), parse_fecha(hasta)
     sql = (f'SELECT * FROM {TABLA_PARTES} WHERE TRIM(COALESCE({CAMPO_EQUIPO}, "")) <> "" '
            f"AND (({CAMPO_FECHA} >= ? AND {CAMPO_FECHA} <= ?) OR {CAMPO_FECHA} NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*')")
     params = [d0.isoformat(), d1.isoformat() + "~"]
+    if cc is not None:  # descarta en SQL lo que no empieza con el código; el centro exacto lo decide _cc_de_parte
+        condicion = "LTRIM(COALESCE(obra, '')) LIKE ? OR LTRIM(COALESCE(proyecto, '')) LIKE ?"
+        params += [f"{cc}%", f"{cc}%"]
+        if any(f[1] == "centro_costo_id" for f in conn.execute(f"PRAGMA table_info({TABLA_PARTES})")):  # solo en algunas bases
+            condicion += " OR CAST(centro_costo_id AS INTEGER) = ?"
+            params.append(cc)
+        sql += f" AND ({condicion})"
     filas = []
     if cis is None:
         filas = _filas(conn, sql, params)
@@ -347,7 +354,8 @@ def _partes_periodo(conn, desde, hasta, cis=None):
             f["_fecha"] = d.isoformat()
             f["_ci"] = _texto(f.get(CAMPO_EQUIPO)).upper()
             f["_cc"] = _cc_de_parte(f, centros)
-            salida.append(f)
+            if cc is None or f["_cc"] == cc:
+                salida.append(f)
     salida.sort(key=lambda p: (p["_fecha"], _texto(p.get("turno")), p["id"]))
     return salida
 
@@ -758,7 +766,16 @@ def vista_previa(conn, datos):
     """Calcula con los datos del formulario, sin guardar."""
     fila, equipos, metas = _normalizar(conn, {**datos, "numero": datos.get("numero") or 1}, int(datos.get("id") or 0) or None,
                                        chequear_numero=False)
-    return calcular(conn, {**fila, "columnas": json.loads(fila["columnas_json"])}, equipos, metas)
+    res = calcular(conn, {**fila, "columnas": json.loads(fila["columnas_json"])}, equipos, metas)
+    guardada = _fila(conn, "SELECT combustible_periodo_id, descuento_combustible, descuento_combustible_manual FROM am_mediciones WHERE id = ?",
+                     (int(datos.get("id") or 0),)) or {}
+    res["combustible"] = _combustible().para_acta(conn, {**fila, **guardada})
+    return res
+
+
+def _combustible():
+    import combustible  # importa este módulo: se carga recién al usarlo
+    return combustible
 
 
 def _guardar_equipos(conn, acta_id, equipos):
@@ -778,6 +795,7 @@ def crear(conn, datos, usuario):
     _guardar_equipos(conn, acta_id, equipos)
     _guardar_kpi(conn, acta_id, metas, graficos)
     evento(conn, "MEDICION", acta_id, "CREADA", usuario, {"numero": fila["numero"]})
+    _combustible().al_guardar_acta(conn, acta_id, usuario)
     return obtener(conn, acta_id)
 
 
@@ -792,6 +810,7 @@ def actualizar(conn, acta_id, datos, usuario):
     _guardar_equipos(conn, acta_id, equipos)
     _guardar_kpi(conn, acta_id, metas, graficos)
     evento(conn, "MEDICION", acta_id, "ACTUALIZADA", usuario)
+    _combustible().al_guardar_acta(conn, acta_id, usuario)
     return obtener(conn, acta_id)
 
 
@@ -815,6 +834,7 @@ def obtener(conn, acta_id):
     a["resultado"] = json.loads(resultado) if resultado else calcular(conn, a, a["equipos"], a["metas"])
     a["graficos_defecto"] = GRAFICOS_DEFECTO
     a["certificados"] = _certificados_de(conn, acta_id)
+    a["combustible"] = _combustible().para_acta(conn, a)  # descuento del combustible provisto por el cliente
     return a
 
 
@@ -843,6 +863,7 @@ def reabrir(conn, acta_id, usuario):
     conn.execute("UPDATE am_mediciones SET estado = 'BORRADOR', resultado_json = NULL, cerrada_por = NULL, cerrada_en = NULL, "
                  "actualizado_por = ?, actualizado_en = ? WHERE id = ?", (usuario, _ahora(), acta_id))
     evento(conn, "MEDICION", acta_id, "REABIERTA", usuario)
+    _combustible().al_guardar_acta(conn, acta_id, usuario)
     return obtener(conn, acta_id)
 
 
@@ -915,6 +936,14 @@ def exportar_excel(conn, acta_id):
                   it.get("minimo"), it.get("objetivo"), it.get("pct_objetivo"), ESTADOS_META.get(it.get("estado_meta"), "")],
              formatos=[None, None, None, None, "#,##0.00", "#,##0.00", "#,##0.00", "#,##0.##", "#,##0.##", "0.0", None])
     fila(ws, ["Total", "", "", "", "", "", res["total_importe"], "", "", "", ""], tot, [None] * 6 + ["#,##0.00"] + [None] * 4)
+    comb = a["combustible"]
+    if comb and comb["situacion"] == "imputado":
+        fila(ws, ["Combustible", "Provisto por el cliente", "", "", "", "", -comb["aplicado"], "", "", "", ""],
+             formatos=[None] * 6 + ["#,##0.00"] + [None] * 4)
+        fila(ws, ["Neto a facturar", "", "", "", "", "", _r(res["total_importe"] - comb["aplicado"], 2), "", "", "", ""], tot,
+             [None] * 6 + ["#,##0.00"] + [None] * 4)
+    elif comb and comb["situacion"] in ("abierto", "sin_imputar"):
+        fila(ws, ["Provisorio", "Falta descontar el combustible provisto por el cliente", "", "", "", "", "", "", "", "", ""])
     ws.append([])
     fila(ws, ["Equipo", "Descripción", "Centro de costos", "Ítem OC", "Columna", "Partes", "Cantidad"], cab)
     for e in res["equipos"]:
@@ -995,13 +1024,19 @@ def precarga_certificado(conn, acta_id):
     res = a["resultado"]
     texto = (f"Precargado desde Acta de Medición N° {a['numero']} "
              f"({_fecha_txt(a['periodo_desde'])} al {_fecha_txt(a['periodo_hasta'])})")
+    comb, descuentos = a["combustible"], []
+    if comb and comb["situacion"] == "imputado" and comb["aplicado"] > 0:
+        p = comb["periodos"][0]
+        descuentos.append({"concepto": "OTRO", "base": "MANUAL", "importe": comb["aplicado"],
+                           "descripcion": f"Combustible provisto por el cliente ({_fecha_txt(p['desde'])} al {_fecha_txt(p['hasta'])})"})
     return {
         "acta_id": acta_id, "numero": a["numero"], "revision": 0, "periodo_desde": a["periodo_desde"], "periodo_hasta": a["periodo_hasta"],
         "seguimiento_cc_id": a["seguimiento_cc_id"], "orden_compra_cliente_id": a["orden_compra_cliente_id"],
         "ordenes": [a["orden_compra_cliente_id"]] if res["items_oc"] else [],
         "lineas": [{"item_oc_cliente_id": it["item_oc_cliente_id"], "cantidad_periodo": it["cantidad_periodo"],
                     "observacion": f"Acta N° {a['numero']}: {', '.join(it['equipos'])}"} for it in res["items_oc"]],
-        "descuentos": [], "items_sin_vinculo": [e["ci"] for e in res["equipos"] if not e["item_oc_cliente_id"] and e["total"]],
+        "descuentos": descuentos, "combustible_pendiente": bool(comb and comb["situacion"] in ("abierto", "sin_imputar")),
+        "items_sin_vinculo": [e["ci"] for e in res["equipos"] if not e["item_oc_cliente_id"] and e["total"]],
         "conceptos_sin_precio": [], "observaciones": texto,
     }
 

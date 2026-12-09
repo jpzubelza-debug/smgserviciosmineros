@@ -31,6 +31,7 @@
     panel: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/>',
     menu: '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>',
     search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+    fuel: '<path d="M3 22h12"/><path d="M4 9h10"/><path d="M14 22V4a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v18"/><path d="M14 13h2a2 2 0 0 1 2 2v2a2 2 0 0 0 4 0V9.83a2 2 0 0 0-.59-1.42L18 5"/>',
     plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
     more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
     x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
@@ -151,6 +152,7 @@
     ] },
     { seccion: "Campo", items: [
       { k: "carga_partes_diarios", l: "Partes diarios", href: "/operaciones#partes", i: "clipboard-list" },
+      { k: "combustible", l: "Combustible", href: "/operaciones#combustible", i: "fuel" },
       { k: "tarja_general", l: "Tarja general", href: "/operaciones#tarja", i: "calendar-days" },
     ] },
     { seccion: "Clientes", items: [
