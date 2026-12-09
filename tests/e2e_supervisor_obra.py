@@ -55,6 +55,9 @@ def main():
             p.evaluate(f"location.hash='{v}'")
             p.wait_for_timeout(200); p.wait_for_load_state("networkidle"); p.wait_for_timeout(200)
             foto(f"{i}_{v}")
+            if v == "combustible":   # 700 L de ZM-1 sobre 1.480 L
+                fila = p.locator(".so-fila").first.inner_text()
+                paso("proporción del gasoil por equipo", "ZM-1" in fila and "47,3 %" in fila)
             paso(f"{v} sin texto undefined/NaN", not any(x in p.inner_text("#so-raiz") for x in ("undefined", "NaN", "null")))
 
         p.evaluate("location.hash='rendimiento'"); p.wait_for_selector("[data-metrica]")
