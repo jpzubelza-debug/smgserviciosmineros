@@ -127,7 +127,7 @@ class SupervisorObraTests(unittest.TestCase):
     def setUpClass(cls):
         cls.ids, cls.adm = preparar()
         cls.sup = cliente(CORREO, CLAVE)
-        cls.lecturas = [("contexto", {}), ("panel", R), ("partes", R), ("combustible", R), ("rendimiento", R), ("indicadores", R), ("actas", {}), (f"actas/{cls.ids['acta']}", {})]
+        cls.lecturas = [("contexto", {}), ("panel", R), ("partes", R), ("combustible", R), ("rendimiento", R), ("indicadores", R), ("actas", {}), (f"actas/{cls.ids['acta']}", {}), ("equipos", {})]
 
     def obra(self, ruta, **params):
         return ok(self.sup.get(f"{API}/{ruta}", params={**R, **params}))
@@ -216,6 +216,29 @@ class SupervisorObraTests(unittest.TestCase):
         otro = cliente("otro.prueba@example.com", CLAVE)
         self.assertEqual(otro.get(f"{API}/panel", params=R).status_code, 403)
         self.assertEqual(otro.get("/operaciones/obras").headers["location"], "/operaciones")
+
+    def test_03c_estado_de_equipos_por_ultimo_parte(self):
+        """Entran los equipos cuyo ÚLTIMO parte es de sus obras, con el estado y las novedades de Mantenimiento."""
+        with db() as conn:
+            conn.execute("INSERT OR REPLACE INTO mt_equipos (ci, estado, estado_desde, estado_motivo) VALUES ('ZT-1', 'FUERA_DE_SERVICIO', '2026-12-01 08:00:00', 'Rotura de caja')")
+            def novedad(ci, texto, estado="ABIERTA", prioridad="NORMAL", resuelta=None):
+                conn.execute("""INSERT INTO mt_novedades (tipo, ci, descripcion, prioridad, estado, origen, reportada_por, creada_en, resuelta_en, resolucion)
+                                VALUES ('EQUIPO', ?, ?, ?, ?, 'WEB', 'Prueba', '2026-11-20 10:00:00', ?, ?)""", (ci, texto, prioridad, estado, resuelta, "Resuelta" if resuelta else None))
+            novedad("ZT-1", "Pierde aceite la caja", prioridad="URGENTE")
+            novedad("ZT-1", "Cubierta cortada", "CERRADA", resuelta=main.mt.ahora())
+            novedad("ZT-1", "Vieja cerrada", "CERRADA", resuelta="2024-01-01 10:00:00")
+            novedad("ZM-1", "No tiene que verse")
+        d = self.obra("equipos")
+        self.assertEqual([x["ci"] for x in d["equipos"]], ["ZT-1", "ZC-1", "ZE-1", "ZR-1", "ZT-2"], "ZM-1 tiene su último parte en 219; ZX-9 no tiene CC")
+        zt = d["equipos"][0]
+        self.assertEqual((zt["estado"], zt["estado_motivo"], zt["cc"], zt["ultimo_parte"]["fecha"]), ("FUERA_DE_SERVICIO", "Rotura de caja", 209, "2025-01-05"))
+        self.assertEqual([(n["descripcion"], n["estado"]) for n in zt["novedades"]], [("Pierde aceite la caja", "ABIERTA"), ("Cubierta cortada", "CERRADA")])
+        self.assertEqual((d["total"]["FUERA_DE_SERVICIO"], d["total"]["novedades_pendientes"], d["total"]["urgentes"]), (1, 1, 1))
+        self.assertNotIn("No tiene que verse", self.sup.get(f"{API}/equipos").text)
+        self.assertEqual([x["ci"] for x in self.obra("equipos", cc=210)["equipos"]], ["ZE-1"])
+        self.assertEqual(self.sup.get(f"{API}/equipos", params={"cc": 219}).status_code, 403)
+        self.assertEqual([x["ci"] for x in ok(self.adm.get(f"{API}/equipos", params={"cc": 219}))["equipos"]], ["ZM-1"])
+        self.assertIn("estado_equipos", ok(self.sup.get("/me"))["paneles"]["operaciones"])
 
     # ---- criterio 2
     def test_04_excel_del_acta_403(self):

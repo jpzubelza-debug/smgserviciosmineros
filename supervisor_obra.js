@@ -1,5 +1,5 @@
 /* Operaciones › vista del Supervisor de obra. Una pantalla por hash (#panel, #partes, #actas, #actas/3, #combustible,
-   #rendimiento, #indicadores). Solo lectura: el alcance por obra y la ausencia de datos económicos los resuelve el servidor
+   #rendimiento, #indicadores, #equipos). Solo lectura: el alcance por obra y la ausencia de datos económicos los resuelve el servidor
    (supervisor_obra.py). Obra y período se comparten entre pantallas. Un dato que falta llega como null y se muestra «—». */
 (function () {
   'use strict';
@@ -138,6 +138,49 @@
     },
   };
 
+  // Estado actual (no depende del período): equipos cuyo último parte es de la obra, con el estado y las novedades de Mantenimiento.
+  const ESTADO_EQ = { FUERA_DE_SERVICIO: ['chip-bad', 'Fuera de servicio'], FUNCIONAL: ['chip-warn', 'Funcional'], OPERATIVO: ['chip-ok', 'Operativo'] };
+  const NOV = { ABIERTA: ['chip-warn', 'Abierta'], EN_OT: ['chip-accent', 'En OT'], CERRADA: ['chip-muted', 'Cerrada'] };
+  const chipEq = (s) => `<span class="chip ${(ESTADO_EQ[s] || ['chip-muted'])[0]}">${e((ESTADO_EQ[s] || [, s])[1])}</span>`;
+  const chipNov = (x) => `<span class="chip ${NOV[x.estado][0]}">${NOV[x.estado][1]}</span>${x.prioridad === 'URGENTE' ? ' <span class="chip chip-bad">Urgente</span>' : ''}`;
+  const hace = (d) => (d == null ? '' : d === 0 ? 'hoy' : d === 1 ? 'hace 1 día' : `hace ${nf(d)} días`);
+  V.equipos = {
+    url: () => `equipos?cc=${S.cc || 0}`,
+    html(d) {
+      const t = d.total;
+      const lista = d.equipos.filter((x) => !S.filtroEq || x.estado === S.filtroEq);
+      const x = d.equipos.find((q) => q.ci === S.equipo);
+      const pendientes = lista.flatMap((q) => q.novedades.filter((nv) => nv.estado !== 'CERRADA').map((nv) => ({ ...nv, ci: q.ci, q })));
+      const novTabla = (filas, conCi) => tabla([...(conCi ? [['CI']] : []), ['Novedad'], ['Estado'], ['Reportada'], ['Días', 'num'], ['OT']],
+        filas.map((nv) => `<tr>${conCi ? `<td><button type="button" class="btn-link" data-equipo="${e(nv.ci)}"><b>${e(nv.ci)}</b></button></td>` : ''}<td>${e(nv.descripcion)}${nv.resolucion ? `<br><span class="muted">${e(nv.resolucion)}</span>` : ''}</td>
+          <td>${chipNov(nv)}</td><td>${fmtDia(nv.creada)}${nv.reportada_por ? ` <span class="muted">· ${e(nv.reportada_por)}</span>` : ''}${nv.confirmaciones ? ` <span class="muted">· confirmada ${plural(nv.confirmaciones, 'vez', 'veces')}</span>` : ''}</td>
+          ${n(nf(nv.dias))}<td>${nv.ot ? `${e(nv.ot.numero)} <span class="muted">${e(nv.ot.estado.replace(/_/g, ' ').toLowerCase())}</span>` : '—'}</td></tr>`).join('')).replace('Sin partes en lo seleccionado.', 'Sin novedades.');
+      const filtroBtn = (k, txt, cant) => `<button type="button" data-filtroeq="${k}" aria-pressed="${(S.filtroEq || '') === k}">${txt} <span class="muted">${nf(cant)}</span></button>`;
+      return `${cabecera('Estado de equipos', `Equipos cuyo último parte diario es de ${susObras()}, con el estado y las novedades de Mantenimiento. Es el estado de hoy: no depende del período.`, null)}
+        <div class="card so-filtros">${selObra('so-cc')}<div class="seg so-noprint" role="group" aria-label="Filtrar por estado">${filtroBtn('', 'Todos', t.equipos)}${filtroBtn('FUERA_DE_SERVICIO', 'Fuera de servicio', t.FUERA_DE_SERVICIO)}${filtroBtn('FUNCIONAL', 'Funcional', t.FUNCIONAL)}${filtroBtn('OPERATIVO', 'Operativo', t.OPERATIVO)}</div></div>
+        <div class="kpis kpis-tight">${kpi('Equipos', nf(t.equipos), '', 'último parte en la obra')}${kpi('Operativos', nf(t.OPERATIVO), '', t.equipos ? `${nf(t.OPERATIVO / t.equipos * 100)} % del total` : '')}
+          ${kpi('Funcionales', nf(t.FUNCIONAL), '', 'trabajan con novedad o restricción')}${kpi('Fuera de servicio', nf(t.FUERA_DE_SERVICIO), '', 'según Mantenimiento')}
+          ${kpi('Novedades pendientes', nf(t.novedades_pendientes), '', t.urgentes ? `${plural(t.urgentes, 'urgente', 'urgentes')}` : 'ninguna urgente')}${kpi('OT activas', nf(t.ot_activas), '', 'órdenes de trabajo en curso')}</div>
+        ${tarjeta(plural(lista.length, 'equipo', 'equipos'), tabla([['CI'], ['Equipo'], ['Obra'], ['Estado'], ['Último parte'], ['Novedades', 'num'], ['OT', 'num']],
+          lista.map((q) => `<tr class="so-fila" data-equipo="${e(q.ci)}" aria-selected="${q.ci === S.equipo}"><td><button type="button" class="btn-link" aria-label="Ver novedades de ${e(q.ci)}"><b>${e(q.ci)}</b></button></td><td>${equipoTxt(q)}</td><td>${q.cc}</td>
+            <td>${chipEq(q.estado)}${q.estado_desde ? ` <span class="muted">${hace(q.dias_estado)}</span>` : ''}${q.estado_motivo && q.estado !== 'OPERATIVO' ? `<br><span class="muted">${e(q.estado_motivo)}</span>` : ''}${q.ubicacion_manual ? `<br><span class="chip chip-muted" title="Ubicación cargada en Mantenimiento">En ${e(q.ubicacion_manual)}</span>` : ''}</td>
+            <td>${fmtDia(q.ultimo_parte.fecha)} <span class="muted">${hace(q.dias_sin_parte)}</span></td>${n(q.novedades_pendientes ? `<span class="chip chip-warn">${nf(q.novedades_pendientes)}</span>` : '0')}${n(nf(q.ot_activas))}</tr>`).join('')).replace('Sin partes en lo seleccionado.', `Ningún equipo tiene su último parte en ${susObras()}.`),
+          '<span class="muted">Elegí un equipo para ver su detalle</span>')}
+        ${x ? tarjeta(`${e(x.ci)} — ${equipoTxt(x)}`, `<div class="so-dos"><ul class="so-lista">
+            <li>Estado${chipEq(x.estado)}<span class="so-val">${x.estado_desde ? `desde ${fmtDia(x.estado_desde)}` : ''}</span></li>
+            ${x.estado_motivo ? `<li>Motivo<span class="so-val">${e(x.estado_motivo)}</span></li>` : ''}
+            ${x.ubicacion_manual ? `<li>Ubicación en Mantenimiento<span class="so-val">${e(x.ubicacion_manual)}${x.ubicacion_desde ? ` · ${fmtDia(x.ubicacion_desde)}` : ''}</span></li>` : ''}
+            <li>Obra del último parte<span class="so-val">${x.cc} ${e(x.obra)}</span></li></ul>
+          <ul class="so-lista"><li>Último parte<span class="so-val">${fmtDia(x.ultimo_parte.fecha)} · N.º ${e(x.ultimo_parte.nro_parte)} ${control(x.ultimo_parte)}</span></li>
+            <li>Operador<span class="so-val">${e(x.ultimo_parte.operador) || '—'}</span></li>
+            <li>Horómetro / km<span class="so-val">${nx(x.ultimo_parte.hs_final)} hs · ${nx(x.ultimo_parte.km_final)} km</span></li>
+            <li>Novedad escrita en el parte<span class="so-val">${e(x.ultimo_parte.novedades) || '—'}</span></li></ul></div>
+          <h3 style="margin:var(--s4) 0 var(--s2)">Novedades de Mantenimiento <span class="muted">(pendientes y cerradas en los últimos ${nf(d.cerradas_dias)} días)</span></h3>${novTabla(x.novedades, false)}`,
+          `<button type="button" class="btn btn-sm so-noprint" data-acc="cerrar-equipo">Cerrar</button>`) : ''}
+        ${tarjeta(`Novedades pendientes${S.filtroEq ? ` (${(ESTADO_EQ[S.filtroEq] || [, ''])[1].toLowerCase()})` : ''}`, novTabla(pendientes, true))}`;
+    },
+  };
+
   V.partes = {
     url: () => `partes?${rango()}&${new URLSearchParams(S.partes)}`,
     html(d) {
@@ -266,7 +309,7 @@
   }
   function pintar() {
     const activo = document.activeElement;
-    const sel = activo && raiz.contains(activo) ? (activo.id ? `#${activo.id}` : ['data-pf', 'data-atajo', 'data-metrica', 'data-tipo', 'data-punto'].filter((a) => activo.hasAttribute(a)).map((a) => `[${a}="${CSS.escape(activo.getAttribute(a))}"]`)[0]) : '';
+    const sel = activo && raiz.contains(activo) ? (activo.id ? `#${activo.id}` : ['data-pf', 'data-filtroeq', 'data-atajo', 'data-metrica', 'data-tipo', 'data-punto'].filter((a) => activo.hasAttribute(a)).map((a) => `[${a}="${CSS.escape(activo.getAttribute(a))}"]`)[0]) : '';
     const caret = activo && activo.type === 'search' ? activo.selectionStart : null;
     S.graf = null;
     raiz.innerHTML = V[S.vista].html(S.datos);
@@ -321,10 +364,12 @@
     espera = setTimeout(() => cargar(), 300);
   });
   raiz.addEventListener('click', (ev) => {
-    const b = ev.target.closest('[data-atajo],[data-metrica],[data-tipo],[data-pag],[data-punto],[data-periodo],[data-acc],[data-equipo],[data-ir]');
+    const b = ev.target.closest('[data-filtroeq],[data-atajo],[data-metrica],[data-tipo],[data-pag],[data-punto],[data-periodo],[data-acc],[data-equipo],[data-ir]');
     if (!b) return;
     const d = b.dataset;
-    if (d.atajo) { const [desde, hasta] = ATAJOS[d.atajo][1](); cambiarFiltro({ desde, hasta }); }
+    if (d.filtroeq != null) { S.filtroEq = d.filtroeq; pintar(); }
+    else if (d.acc === 'cerrar-equipo') { S.equipo = null; pintar(); }
+    else if (d.atajo) { const [desde, hasta] = ATAJOS[d.atajo][1](); cambiarFiltro({ desde, hasta }); }
     else if (d.metrica) { S.metrica = d.metrica; pintar(); }
     else if (d.tipo) { S.tipo = d.tipo; S.vistaCi = ''; pintar(); }
     else if (d.pag) { S.partes.pagina = Number(d.pag); cargar(); }

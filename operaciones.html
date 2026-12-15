@@ -661,6 +661,11 @@
             <div class="search"><svg class="i"><use href="#i-search"/></svg><input type="search" class="input" id="cc-q" placeholder="Código, nombre o cliente" aria-label="Buscar centros de costos" autocomplete="off"></div>
             <select class="chip-select" id="cc-f-estado" aria-label="Estado"><option value="">Todos los estados</option><option>Planificación</option><option>En curso</option><option>Finalizado</option><option>Cancelado</option></select>
             <select class="chip-select" id="cc-f-cliente" aria-label="Cliente"><option value="">Todos los clientes</option></select>
+            <div class="seg" id="cc-f-activo" role="group" aria-label="Activos o inactivos">
+              <button type="button" data-activo="1">Activos</button>
+              <button type="button" data-activo="0">Inactivos</button>
+              <button type="button" data-activo="">Todos</button>
+            </div>
             <button type="button" class="btn btn-ghost btn-sm" id="cc-limpiar" hidden>Borrar filtros</button>
             <span class="spacer"></span>
             <div class="seg" id="cc-vista" role="group" aria-label="Columnas">
@@ -995,7 +1000,8 @@
   }
 
   // ---- Listado (vista General / Completa), filtros y drawer ----
-  const ccVista = { filas: [], vista: SMG.prefs.get('op.cc.vista', 'general') };
+  const ccVista = { filas: [], vista: SMG.prefs.get('op.cc.vista', 'general'), activo: '1' };
+  const ccActivo = (f) => Number(f.activo ?? 1) !== 0;
   const ccFecha = (v) => (v ? escHtml(SMG.fmtDia(v)) : '');
   const ccFechaUtc = (v) => {
     if (!v) return '';
@@ -1031,7 +1037,7 @@
   const ccTexto = (v) => (String(v ?? '').trim() ? `<span title="${escHtml(v)}">${escHtml(v)}</span>` : '<span class="muted">—</span>');
   const CC_COLS = [
     { t: 'Código', w: 84, g: 1, c: 'mono', v: (f) => escHtml(f.id) },
-    { t: 'Nombre', w: 240, flex: 1, g: 1, v: (f) => `<span class="cell-flex"><span class="trunc" title="${escHtml(f.nombre)}">${escHtml(f.nombre)}</span>${ccAvisos(f)}</span>` },
+    { t: 'Nombre', w: 240, flex: 1, g: 1, v: (f) => `<span class="cell-flex"><span class="trunc" title="${escHtml(f.nombre)}">${escHtml(f.nombre)}</span>${ccActivo(f) ? ccAvisos(f) : '<span class="chip chip-muted" title="No aparece en los listados de los demás módulos">Inactivo</span>'}</span>` },
     { t: 'Cliente', w: 220, g: 1, v: (f) => ccTexto(ccClienteNombre(f.cliente_id)) },
     { t: 'Estado', w: 124, g: 1, v: (f) => ccChipEstado(f.estado) },
     { t: 'Moneda', w: 76, g: 1, v: (f) => escHtml(f.moneda || '') },
@@ -1064,16 +1070,20 @@
     const fe = document.getElementById('cc-f-estado').value;
     const fc = document.getElementById('cc-f-cliente').value;
     document.getElementById('cc-limpiar').hidden = !(q || fe || fc);
-    const filas = ccVista.filas.filter((f) => (!fe || String(f.estado || '') === fe)
+    document.querySelectorAll('#cc-f-activo [data-activo]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.activo === ccVista.activo)));
+    const filas = ccVista.filas.filter((f) => (ccVista.activo === '' || String(Number(ccActivo(f))) === ccVista.activo)
+      && (!fe || String(f.estado || '') === fe)
       && (!fc || (fc === '__sin' ? !f.cliente_id : ccMismoCodigo(f.cliente_id || '', fc)))
       && (!q || SMG.fold(`${f.id} ${f.nombre} ${ccClienteNombre(f.cliente_id)}`).includes(q)));
-    const incompletos = ccVista.filas.filter((f) => !f.cliente_id || !Number(f.importe_contratado)).length;
+    const activos = ccVista.filas.filter(ccActivo);
+    const inactivos = ccVista.filas.length - activos.length;
+    const incompletos = activos.filter((f) => !f.cliente_id || !Number(f.importe_contratado)).length;
     document.getElementById('cc-cuenta').textContent = `${SMG.fmtNum(filas.length)} de ${SMG.fmtNum(ccVista.filas.length)} centros de costos`;
-    document.getElementById('cc-sub').textContent = incompletos
-      ? `${SMG.fmtNum(ccVista.filas.length)} centros · ${SMG.fmtNum(incompletos)} con datos incompletos (sin cliente o sin importe)`
-      : `${SMG.fmtNum(ccVista.filas.length)} centros de costos`;
+    document.getElementById('cc-sub').textContent = `${SMG.fmtNum(activos.length)} activos`
+      + (inactivos ? ` · ${SMG.fmtNum(inactivos)} inactivos (no aparecen en los demás módulos)` : '')
+      + (incompletos ? ` · ${SMG.fmtNum(incompletos)} con datos incompletos (sin cliente o sin importe)` : '');
     tbody.innerHTML = filas.length
-      ? filas.map((f) => `<tr data-cc="${f.id}" tabindex="0">${cols.map((c) => `<td class="${c.n ? 'num' : ''} ${c.c || ''}">${c.v(f)}</td>`).join('')}</tr>`).join('')
+      ? filas.map((f) => `<tr data-cc="${f.id}" tabindex="0"${ccActivo(f) ? '' : ' class="muted"'}>${cols.map((c) => `<td class="${c.n ? 'num' : ''} ${c.c || ''}">${c.v(f)}</td>`).join('')}</tr>`).join('')
       : opFilaVacia(cols.length, ccVista.filas.length ? 'Ningún centro de costos coincide con los filtros.' : 'No hay centros de costos cargados.');
   }
 
@@ -1096,7 +1106,7 @@
       return;
     }
     try {
-      const res = await fetch('/operaciones/centros-costos');
+      const res = await fetch('/operaciones/centros-costos?todos=1');   // con los inactivos, para poder reactivarlos
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'No se pudieron cargar los Centros de Costos.');
       const filas = data.data || [];
@@ -1194,6 +1204,12 @@
       document.getElementById('cc-f-cliente').value = '';
       ccRender();
     });
+    document.getElementById('cc-f-activo').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-activo]');
+      if (!b) return;
+      ccVista.activo = b.dataset.activo;
+      ccRender();
+    });
     document.getElementById('cc-vista').addEventListener('click', (e) => {
       const b = e.target.closest('[data-v]');
       if (!b) return;
@@ -1212,7 +1228,8 @@
         opMenuFila(b, [
           opPuede('centros_costos', 'editar') && { t: 'Editar', i: 'pencil', fn: () => editarCentroCosto(fila.id) },
           { t: 'Dotación requerida', i: 'users', fn: () => { location.hash = `#centros/dotacion?cc=${fila.id}`; } },
-          opPuede('centros_costos', 'eliminar') && { t: 'Eliminar', i: 'trash', peligro: true, fn: () => eliminarCentroCosto(fila.id, fila.nombre || '') },
+          ccActivo(fila) && (opPuede('centros_costos', 'editar') || opPuede('centros_costos', 'eliminar')) && { t: 'Marcar como inactivo', i: 'ban', peligro: true, fn: () => activarCentroCosto(fila, false) },
+          !ccActivo(fila) && opPuede('centros_costos', 'editar') && { t: 'Reactivar', i: 'check', fn: () => activarCentroCosto(fila, true) },
         ]);
         return;
       }
@@ -1266,6 +1283,21 @@
     } catch (err) {
       console.error(err);
       showToast(err.message || 'Error al guardar el Centro de Costos.', 'error');
+    }
+  }
+
+  async function activarCentroCosto(fila, activo) {
+    const nombre = `${fila.id} - ${fila.nombre || ''}`;
+    if (!activo && !confirm(`¿Marcar como inactivo el centro de costos «${nombre}»?\n\nDeja de aparecer en los listados de todos los módulos (partes, Tarja, Logística, Compras, Mantenimiento, Facturación…). Lo ya cargado con él se conserva y se puede reactivar desde aquí.`)) return;
+    try {
+      const res = await fetch(`/operaciones/centros-costos/${fila.id}/activo`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ activo }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'No se pudo cambiar el centro de costos.');
+      showToast(data.mensaje, 'success');
+      cargarCentrosCostosPanel();
+    } catch (err) {
+      console.error(err);
+      showToast(err.message || 'No se pudo cambiar el centro de costos.', 'error');
     }
   }
 

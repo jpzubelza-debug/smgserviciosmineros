@@ -3844,7 +3844,7 @@ def _admin_usuario_a_dict(conn, fila):
         (usuario["id"],),
     ).fetchall()
     usuario["roles"] = [dict(rol) for rol in roles]
-    usuario["centros_costos"] = supervisor_obra.centros_de(conn, usuario["id"])
+    usuario["centros_costos"] = supervisor_obra.centros_de(conn, usuario["id"], solo_activos=False)
     # Las contraseñas nunca se devuelven ni se almacenan en texto plano.
     usuario["password_visible"] = ""
     return usuario
@@ -8233,12 +8233,34 @@ def _guardar_ciclos_excavadora(conn, id_centro, payload):
 
 @app.get("/operaciones/centros-costos")
 @app.get("/api/operaciones/centros-costos")
-def listar_centros_costos(request: Request):
-    # Lista de referencia que también usan Carga de Partes y Seguimiento: solo exige el módulo.
+def listar_centros_costos(request: Request, todos: int = 0):
+    # Lista de referencia que también usan Carga de Partes y Seguimiento: solo exige el módulo y devuelve solo los activos.
+    # todos=1: también los inactivos (pantalla Centros de costos, para poder reactivarlos).
     _requiere_modulo(request, "operaciones")
     with get_sqlite_connection() as conn:
-        filas = conn.execute("SELECT * FROM centros_costos WHERE COALESCE(activo, 1) = 1 ORDER BY id").fetchall()
+        filtro = "" if todos else "WHERE COALESCE(activo, 1) = 1 "
+        filas = conn.execute(f"SELECT * FROM centros_costos {filtro}ORDER BY id").fetchall()
         return {"ok": True, "data": [dict(fila) for fila in filas]}
+
+
+@app.put("/operaciones/centros-costos/{id_centro}/activo")
+@app.put("/api/operaciones/centros-costos/{id_centro}/activo")
+async def activar_centro_costo(request: Request, id_centro: int, payload: dict = Body(...)):
+    """Activo / inactivo. Un centro inactivo no aparece en ningún listado para elegir; lo ya cargado con él se conserva."""
+    activo = 1 if payload.get("activo") else 0
+    try:
+        _requiere_accion(request, "operaciones", "centros_costos", "editar")
+    except HTTPException:
+        if activo:
+            raise
+        _requiere_accion(request, "operaciones", "centros_costos", "eliminar")  # «Eliminar» siempre fue marcar inactivo
+    with get_sqlite_connection() as conn:
+        cursor = conn.execute("UPDATE centros_costos SET activo = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (activo, id_centro))
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Centro de Costos no encontrado.")
+        conn.commit()
+    return {"ok": True, "id": id_centro, "activo": activo,
+            "mensaje": f"Centro de Costos {id_centro} {'activado' if activo else 'marcado como inactivo: ya no aparece en los listados'}."}
 
 
 @app.post("/operaciones/centros-costos")
@@ -8276,8 +8298,10 @@ async def crear_centro_costo(request: Request, payload: dict = Body(...)):
 
     with get_sqlite_connection() as conn:
         try:
-            if conn.execute("SELECT 1 FROM centros_costos WHERE id = ?", (id_centro,)).fetchone():
-                raise HTTPException(status_code=400, detail="Ya existe un Centro de Costos con ese ID.")
+            existente = conn.execute("SELECT COALESCE(activo, 1) FROM centros_costos WHERE id = ?", (id_centro,)).fetchone()
+            if existente:
+                raise HTTPException(status_code=400, detail="Ya existe un Centro de Costos con ese ID" + (
+                    " (está inactivo: reactívelo desde el listado)." if not existente[0] else "."))
             if conn.execute(
                 "SELECT 1 FROM centros_costos WHERE UPPER(TRIM(nombre)) = UPPER(TRIM(?))",
                 (nombre,),
@@ -8385,10 +8409,13 @@ def eliminar_centro_costo(request: Request, id_centro: int):
         return {"ok": True, "mensaje": "Centro de Costos eliminado correctamente."}
 
 
-def _validar_centro_costo_operaciones(conn, valor: str) -> str:
+def _validar_centro_costo_operaciones(conn, valor: str, actual: str = "") -> str:
+    """Solo centros activos. actual: al modificar un parte, su obra de antes se acepta aunque el centro ya esté inactivo."""
     ingresado = (valor or "").strip().lower()
     if not ingresado:
         raise HTTPException(status_code=400, detail="El Centro de Costos es obligatorio.")
+    if actual and ingresado == actual.strip().lower():
+        return actual.strip()
 
     centros = conn.execute(
         "SELECT id, nombre FROM centros_costos WHERE COALESCE(activo, 1) = 1 ORDER BY id"
@@ -9072,9 +9099,10 @@ async def actualizar_hora_maquina(request: Request, id_parte: int, payload: dict
         raise HTTPException(status_code=400, detail="La Descripción de Trabajos Realizados es obligatoria.")
 
     with get_sqlite_connection() as conn:
-        anterior_ci = conn.execute("SELECT ci FROM horas_maquinas WHERE id = ?", (id_parte,)).fetchone()
+        anterior_ci = conn.execute("SELECT ci, obra FROM horas_maquinas WHERE id = ?", (id_parte,)).fetchone()
         ci = _validar_ci_operaciones(conn, ci, anterior_ci["ci"] if anterior_ci else "")
-        centro_costo = _validar_centro_costo_operaciones(conn, payload.get("obra") or payload.get("proyecto"))
+        centro_costo = _validar_centro_costo_operaciones(conn, payload.get("obra") or payload.get("proyecto"),
+                                                         (anterior_ci["obra"] or "") if anterior_ci else "")
         cliente = _validar_cliente_operaciones(conn, payload.get("cliente"))
         control_supervisor = _validar_control_supervisor_operaciones(conn, payload.get("control_supervisor"))
         legajo_empleado, maquinista = _normalizar_maquinista_operaciones(
@@ -17355,7 +17383,7 @@ def fac_catalogos(request: Request):
             "ordenes_compra": fac._filas(conn, "SELECT o.id, o.seguimiento_cc_id, o.orden_compra, o.revision, o.moneda, s.cliente_codigo "
                                                "FROM Orden_de_compra_cliente o LEFT JOIN seguimiento_cc s ON s.id = o.seguimiento_cc_id "
                                                "ORDER BY o.id"),
-            "centros_costos": fac._filas(conn, "SELECT id, nombre FROM centros_costos ORDER BY id"),
+            "centros_costos": fac._filas(conn, "SELECT id, nombre FROM centros_costos WHERE COALESCE(activo, 1) = 1 ORDER BY id"),
         }
     return _fac_ejecutar(op, escritura=False)
 
@@ -19408,7 +19436,7 @@ def _so_ejecutar(request: Request, operacion):
     if _es_supervisor_obra(perfil):
         return _am_ejecutar(lambda conn: operacion(conn, perfil["centros_costos"]), escritura=False)
     _requiere_administrador(request)
-    return _am_ejecutar(lambda conn: operacion(conn, sorted(am._centros(conn))), escritura=False)
+    return _am_ejecutar(lambda conn: operacion(conn, supervisor_obra.centros_activos(conn)), escritura=False)
 
 
 @app.get("/operaciones/obras", response_class=HTMLResponse)
@@ -19436,6 +19464,11 @@ def so_contexto(request: Request):
 @app.get(supervisor_obra.API + "/panel")
 def so_panel(request: Request, desde: str, hasta: str, cc: int = 0):
     return _so_ejecutar(request, lambda conn, ccs: supervisor_obra.panel(conn, ccs, desde, hasta, cc))
+
+
+@app.get(supervisor_obra.API + "/equipos")
+def so_equipos(request: Request, cc: int = 0):
+    return _so_ejecutar(request, lambda conn, ccs: supervisor_obra.equipos(conn, ccs, cc))
 
 
 @app.get(supervisor_obra.API + "/partes")

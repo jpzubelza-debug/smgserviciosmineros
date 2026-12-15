@@ -12,13 +12,14 @@ Un dato que falta (capacidad, ancho, horas) da None, que la pantalla muestra com
 """
 import json
 import re
-from datetime import date
+from datetime import date, timedelta
 
 import actas_medicion as am
+import mantenimiento as mt
 import mantenimiento_checklist as mck
 
 TIPO = "SUPERVISOR_OBRA"
-PANELES = ["dashboard", "carga_partes_diarios", "actas_medicion", "combustible", "rendimiento", "indicadores"]
+PANELES = ["dashboard", "estado_equipos", "carga_partes_diarios", "actas_medicion", "combustible", "rendimiento", "indicadores"]
 API = "/api/obra"
 MAX_DIAS = 1100
 
@@ -103,8 +104,15 @@ def migrar(conn):
 # ============================================================================
 # Alcance y maestro
 # ============================================================================
-def centros_de(conn, usuario_id):
-    return [f[0] for f in conn.execute("SELECT centro_costo_id FROM usuario_centros_costos WHERE usuario_id = ? ORDER BY 1", (usuario_id,))]
+def centros_de(conn, usuario_id, solo_activos=True):
+    """Obras asignadas. Las inactivas no se ven; la asignación se conserva por si se reactivan."""
+    activo = " AND COALESCE(c.activo, 1) = 1" if solo_activos else ""
+    return [f[0] for f in conn.execute(f"""SELECT u.centro_costo_id FROM usuario_centros_costos u JOIN centros_costos c ON c.id = u.centro_costo_id
+                                          WHERE u.usuario_id = ?{activo} ORDER BY 1""", (usuario_id,))]
+
+
+def centros_activos(conn):
+    return [f[0] for f in conn.execute("SELECT id FROM centros_costos WHERE COALESCE(activo, 1) = 1 ORDER BY id")]
 
 
 def asignar_centros(conn, usuario_id, centros):
@@ -461,6 +469,78 @@ def indicadores(conn, ccs, desde, hasta, cc=None):
             vista(tipo, familia, ps, descripcion=f"{len(equipos)} equipo{'' if len(equipos) == 1 else 's'} del tipo"),
             *(vista(tipo, familia, x, ci, fichas[ci]["descripcion"], _capacidad(tipo, familia, fichas[ci])) for ci, x in sorted(equipos.items()))]})
     return {"dato": dato, "tipos": tipos}
+
+
+# ============================================================================
+# Estado de equipos: los que tienen su último parte en sus obras, con el estado y las novedades de Mantenimiento
+# ============================================================================
+NOVEDADES_CERRADAS_DIAS = 30  # además de las pendientes, las cerradas en este plazo
+
+
+def _ultimos_partes(conn):
+    """Último parte de cada CI, con el mismo criterio que la ubicación de Mantenimiento (fecha válida y no futura)."""
+    tiene_cc = any(f[1] == "centro_costo_id" for f in conn.execute(f"PRAGMA table_info({am.TABLA_PARTES})"))
+    filas = am._filas(conn, f"""
+        SELECT * FROM (
+            SELECT id, UPPER(TRIM(ci)) AS ci_n, obra, proyecto, {'centro_costo_id' if tiene_cc else 'NULL AS centro_costo_id'}, fecha_parte,
+                   nro_parte, maquinista, hs_final, km_final, novedades, control,
+                   ROW_NUMBER() OVER (PARTITION BY UPPER(TRIM(ci)) ORDER BY fecha_parte DESC, id DESC) AS n
+            FROM {am.TABLA_PARTES} WHERE TRIM(COALESCE(ci, '')) <> ''
+              AND fecha_parte GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+              AND substr(fecha_parte, 1, 10) <= date('now', '-3 hours')
+        ) WHERE n = 1""")
+    return {f["ci_n"]: f for f in filas}
+
+
+def _novedad(f, ots):
+    """Una novedad para la pantalla, campo por campo (la OT, solo número y estado)."""
+    ot = ots.get(f["ot_id"]) if f["ot_id"] else None
+    return {"id": f["id"], "descripcion": am._texto(f["descripcion"]), "prioridad": f["prioridad"], "estado": f["estado"],
+            "creada": (f["creada_en"] or "")[:10], "reportada_por": am._texto(f["reportada_por"]), "confirmaciones": f["confirmaciones"] or 0,
+            "dias": mt._dias_desde(f["creada_en"], mt._fecha_fin_novedad(f)), "resuelta": (f["resuelta_en"] or "")[:10] or None,
+            "resolucion": am._texto(f["resolucion"]) if f["estado"] == "CERRADA" else "",
+            "ot": {"numero": ot["numero"], "estado": ot["estado"]} if ot else None}
+
+
+def equipos(conn, ccs, cc=None):
+    """Equipos activos cuyo último parte es de las obras elegidas: estado de Mantenimiento, último parte y novedades.
+    El estado y la ubicación manual son los de Mantenimiento; la pertenencia a la obra la decide el último parte."""
+    alcance, centros = set(_alcance(ccs, cc)), am._centros(conn)
+    ultimos = {ci: p for ci, p in _ultimos_partes(conn).items() if am._cc_de_parte(p, centros) in alcance}
+    estados = {e["ci"].upper(): e for e in mt.listar_equipos(conn) if e["ci"].upper() in ultimos}
+    cis = sorted(estados)
+    novedades = {}
+    if cis:
+        desde = (mt.hoy() - timedelta(days=NOVEDADES_CERRADAS_DIAS)).isoformat()
+        filas = am._filas(conn, f"""SELECT * FROM mt_novedades WHERE tipo = 'EQUIPO' AND UPPER(TRIM(ci)) IN ({','.join('?' for _ in cis)})
+                                    AND (estado <> 'CERRADA' OR substr(COALESCE(resuelta_en, creada_en), 1, 10) >= ?)
+                                    ORDER BY CASE estado WHEN 'CERRADA' THEN 1 ELSE 0 END, CASE prioridad WHEN 'URGENTE' THEN 0 ELSE 1 END, creada_en""",
+                          [*cis, desde])
+        ids_ot = sorted({f["ot_id"] for f in filas if f["ot_id"]})
+        ots = {o["id"]: o for o in am._filas(conn, f"SELECT id, numero, estado FROM mt_ordenes WHERE id IN ({','.join('?' for _ in ids_ot)})", ids_ot)} if ids_ot else {}
+        for f in filas:
+            novedades.setdefault(am._texto(f["ci"]).upper(), []).append(_novedad(f, ots))
+    fichas = _equipos(conn, set(cis))
+    salida = []
+    for ci in cis:
+        e, p = estados[ci], ultimos[ci]
+        c = am._cc_de_parte(p, centros)
+        salida.append({
+            "ci": e["ci"], "tipo": fichas[ci]["tipo"], "descripcion": fichas[ci]["descripcion"], "cc": c, "obra": centros.get(c, ""),
+            "estado": e["estado"], "estado_desde": e["estado_desde"], "estado_motivo": am._texto(e["estado_motivo"]), "dias_estado": e["dias_estado"],
+            "ubicacion_manual": e["ubicacion"] if e["ubicacion_origen"] == "MANUAL" else None, "ubicacion_desde": e["ubicacion_desde"],
+            "ultimo_parte": {"fecha": p["fecha_parte"][:10], "nro_parte": am._texto(p["nro_parte"]), "operador": am._texto(p["maquinista"]),
+                             "hs_final": am.num(p["hs_final"]), "km_final": am.num(p["km_final"]), "novedades": am._texto(p["novedades"]),
+                             "controlado": am.controlado(p)},
+            "dias_sin_parte": e["dias_sin_parte"], "ot_activas": e["ot_activas"], "novedades": novedades.get(ci, []),
+            "novedades_pendientes": sum(1 for n in novedades.get(ci, []) if n["estado"] != "CERRADA")})
+    orden = {"FUERA_DE_SERVICIO": 0, "FUNCIONAL": 1, "OPERATIVO": 2}
+    salida.sort(key=lambda x: (orden.get(x["estado"], 3), -x["novedades_pendientes"], x["ci"]))
+    cuenta = {k: sum(1 for x in salida if x["estado"] == k) for k in orden}
+    return {"equipos": salida, "total": {"equipos": len(salida), **cuenta, "novedades_pendientes": sum(x["novedades_pendientes"] for x in salida),
+                                         "urgentes": sum(1 for x in salida for n in x["novedades"] if n["estado"] != "CERRADA" and n["prioridad"] == "URGENTE"),
+                                         "ot_activas": sum(x["ot_activas"] for x in salida)},
+            "cerradas_dias": NOVEDADES_CERRADAS_DIAS}
 
 
 # ============================================================================

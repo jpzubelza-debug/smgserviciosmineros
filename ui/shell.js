@@ -162,6 +162,7 @@
     ] },
     { seccion: "Obras", items: [   // la vista del Supervisor de obra, con todas las obras (solo administrador)
       { k: "obra_panel", l: "Vista de obra", href: "/operaciones/obras#panel", i: "hard-hat", admin: true },
+      { k: "obra_equipos", l: "Estado de equipos", href: "/operaciones/obras#equipos", i: "wrench", admin: true },
       { k: "obra_rendimiento", l: "Rendimiento", href: "/operaciones/obras#rendimiento", i: "truck", admin: true },
       { k: "obra_indicadores", l: "Indicadores", href: "/operaciones/obras#indicadores", i: "bar-chart", admin: true },
     ] },
@@ -173,6 +174,7 @@
   const NAV_SUPERVISOR_OBRA = [
     { seccion: "Mis obras", items: [
       { k: "dashboard", l: "Panel de obra", href: "/operaciones#panel", i: "dashboard" },
+      { k: "estado_equipos", l: "Estado de equipos", href: "/operaciones#equipos", i: "wrench" },
       { k: "carga_partes_diarios", l: "Partes diarios", href: "/operaciones#partes", i: "clipboard-list" },
       { k: "actas_medicion", l: "Actas de medición", href: "/operaciones#actas", i: "ruler" },
       { k: "combustible", l: "Combustible", href: "/operaciones#combustible", i: "fuel" },

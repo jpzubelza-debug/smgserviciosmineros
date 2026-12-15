@@ -88,6 +88,8 @@
   // ---------------------------------------------------------------- catálogos
   const codigo = (c) => (T.op.codigos || []).find((x) => x.codigo === c);
   const centro = (id) => (T.op.centros_costos || []).find((x) => x.id === Number(id));
+  // Los inactivos se conservan para mostrar lo ya cargado (nombre y color), pero no se ofrecen para elegir.
+  const centrosActivos = () => (T.op.centros_costos || []).filter((c) => c.activo !== 0);
   const paleta = (id) => { const c = centro(id); return c ? c.color : '#e2e8f0'; };
   const descCodigo = (c) => {
     if (c === '' || c === undefined || c === null) return '(Vacías)';
@@ -324,7 +326,7 @@
           <button type="button" class="btn btn-sm" id="tj-hoy" title="Mes actual">Hoy</button>
           <span class="range"><input type="date" class="input input-sm" id="tj-desde" value="${T.desde}" aria-label="Desde">–<input type="date" class="input input-sm" id="tj-hasta" value="${T.hasta}" aria-label="Hasta">
             <button type="button" class="btn btn-sm" id="tj-aplicar">Aplicar</button></span>
-          <select class="chip-select ${r.cc ? 'on' : ''}" id="tj-f-cc" aria-label="Obra (${diaObra()}): centro de costo" title="Obra (${diaObra()}): centro de costo de ese día o, si no está en obra, el último trabajado">${opts([['', 'Todos los centros de costo']].concat(T.op.centros_costos.slice().sort((a, b) => a.id - b.id).map((c) => [c.id, `${c.id} - ${c.nombre}`]), [['-', SIN_CC]]), r.cc)}</select>
+          <select class="chip-select ${r.cc ? 'on' : ''}" id="tj-f-cc" aria-label="Obra (${diaObra()}): centro de costo" title="Obra (${diaObra()}): centro de costo de ese día o, si no está en obra, el último trabajado">${opts([['', 'Todos los centros de costo']].concat(centrosActivos().slice().sort((a, b) => a.id - b.id).map((c) => [c.id, `${c.id} - ${c.nombre}`]), [['-', SIN_CC]]), r.cc)}</select>
           <select class="chip-select ${r.estado ? 'on' : ''}" id="tj-f-est" aria-label="Estado ${T.fechaObra ? 'del día' : 'hoy'}">${opts(ESTADOS_HOY.map(([v, t]) => [v, T.fechaObra ? t.replace('Todos los estados de hoy', `Estados el ${diaObra()}`).replace('hoy sin cargar', 'sin cargar') : t]), r.estado)}</select>
           <select class="chip-select ${r.regimen ? 'on' : ''}" id="tj-f-reg" aria-label="Régimen de turno">${opts([['', 'Todos los regímenes'], ['Rotativo', 'Rotativo'], ['Diario', 'Diario']], r.regimen)}</select>
           <div class="search">${ic('search')}<input type="search" class="input" id="tj-f-q" value="${e(r.q)}" placeholder="Legajo o nombre" aria-label="Buscar legajo o nombre" autocomplete="off"></div>
@@ -623,7 +625,7 @@
   function sugerencias(t) {
     const q = String(t || '').trim().toUpperCase();
     const est = T.op.codigos.filter((c) => c.activo).map((c) => ({ v: c.codigo, d: c.descripcion, col: c.color }));
-    const ccs = T.op.centros_costos.map((c) => ({ v: String(c.id), d: c.nombre, col: c.color }));
+    const ccs = centrosActivos().map((c) => ({ v: String(c.id), d: c.nombre, col: c.color }));
     const todos = /^\d/.test(q) ? ccs.concat(est) : est.concat(ccs);
     if (!q) return todos.slice(0, 40);
     const empieza = todos.filter((x) => x.v.toUpperCase().startsWith(q));
@@ -654,8 +656,8 @@
       const v = String(valor ?? '').trim().toUpperCase();
       cerrarEditor();
       if (!v) return;
-      const ok = /^\d+$/.test(v) ? !!centro(v) : T.op.codigos.some((c) => c.activo && c.codigo === v);
-      if (!ok) { toast(`«${v}» no es un centro de costo existente ni un código de estado activo.`, 'error'); return; }
+      const ok = /^\d+$/.test(v) ? (centro(v) || {}).activo !== 0 && !!centro(v) : T.op.codigos.some((c) => c.activo && c.codigo === v);
+      if (!ok) { toast(`«${v}» no es un centro de costo activo ni un código de estado activo.`, 'error'); return; }
       aplicarASeleccion(v).then(() => moverAct(1, 0));
     };
     inp.value = inicial || '';
