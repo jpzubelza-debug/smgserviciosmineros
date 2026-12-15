@@ -103,6 +103,7 @@
     { seccion: "Recursos", items: [
       { k: "vehiculos", l: "Vehículos", href: "/vehiculos_form", i: "truck" },
       { k: "personal", l: "Personal", href: "/personal_form", i: "users" },
+      { k: "sicop", l: "Control documental", href: "/personal/sicop", i: "shield", panel: "personal" },
     ] },
     { seccion: "Análisis", items: [
       { k: "dashboard", l: "Dashboard", href: "/dashboard", i: "dashboard" },

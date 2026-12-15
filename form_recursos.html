@@ -8,6 +8,10 @@
   <link rel="icon" href="/Imagenes/smg-icono-192.png">
   <link rel="stylesheet" href="/ui/app.css">
   <script src="/ui/shell.js"></script>
+  <style>
+    /* Advertencias de estado documental: una por renglón en el diálogo de confirmación. */
+    #confirm-text { white-space: pre-line; }
+  </style>
 </head>
 
 <body data-titulo="Asignar recursos">
@@ -435,15 +439,32 @@ async function procesarAsignacionRecursos() {
       }
     };
 
-    const res = await fetch("/recursos", {
+    const enviar = async () => (await fetch("/recursos", {
       method: "POST",
       headers: {
         "Content-Type": "application/json"
       },
       body: JSON.stringify(data)
-    });
+    })).json();
 
-    const result = await res.json();
+    let result = await enviar();
+
+    // Estado documental: no bloquea. Se muestran las advertencias y quien asigna decide si sigue.
+    if (result.requiere_confirmacion) {
+      const lista = (result.advertencias || []).map(a => `• ${a}`).join("\n");
+      const seguir = await SMG.confirmar(
+        "Advertencia: estado documental",
+        `${lista}\n\nSe puede asignar igual, pero hay que corregir y verificar el estado documental de estos recursos (Logística › Control documental).`,
+        { ok: "Asignar igual" }
+      );
+      if (!seguir) {
+        mensaje.className = "field-error";
+        mensaje.textContent = "Asignación cancelada: revisá el estado documental o elegí otros recursos.";
+        return;
+      }
+      data.confirmar_advertencias = true;
+      result = await enviar();
+    }
 
     if (result.error) {
       mensaje.className = "field-error";
@@ -451,8 +472,10 @@ async function procesarAsignacionRecursos() {
       return;
     }
 
-    mensaje.className = "help";
-    mensaje.textContent = `Recursos asignados correctamente. Orden generada: ${result.nro_orden || "SIN NUMERO"}`;
+    const advertencias = result.advertencias || [];
+    mensaje.className = advertencias.length ? "help is-warning-text" : "help";
+    mensaje.textContent = `Recursos asignados correctamente. Orden generada: ${result.nro_orden || "SIN NUMERO"}` +
+      (advertencias.length ? `. Con ${advertencias.length} advertencia${advertencias.length > 1 ? "s" : ""} de estado documental: corregí y verificá antes del viaje.` : "");
     generarPDF(data, result.nro_orden);
     document.getElementById("form").reset();
     resetAcompanantes();

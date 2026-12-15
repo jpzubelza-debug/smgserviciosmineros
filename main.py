@@ -2507,6 +2507,7 @@ def init_sqlite():
                 migrar_actas_medicion(conn)
                 migrar_combustible(conn)
                 migrar_personal_funciones(conn)
+                sicop.migrar(conn)
                 migrar_hs_compensables(conn)
                 migrar_tarja(conn)
                 migrar_dotacion_requerida(conn)
@@ -3199,6 +3200,7 @@ from combustible import migrar as migrar_combustible  # noqa: E402  (tablas comb
 from tarja import migrar as migrar_tarja  # noqa: E402  (tablas tarja_*; ver tarja.py)
 import personal_funciones  # noqa: E402  (catálogo Función / Rol del personal)
 from personal_funciones import migrar as migrar_personal_funciones  # noqa: E402
+import sicop  # noqa: E402  (Logística › Control documental; ver sicop.py)
 import hs_compensables  # noqa: E402  (líneas y resoluciones de horas compensables; ver hs_compensables.py)
 from hs_compensables import migrar as migrar_hs_compensables  # noqa: E402
 from mantenimiento import migrar as migrar_mantenimiento  # noqa: E402  (tablas mt_*; ver mantenimiento.py)
@@ -3288,6 +3290,7 @@ class Recursos(BaseModel):
     otros_gastos: float = 0
     verificado_administracion: str = "NO"
     comprobacion_operaciones_logistica: dict = {}
+    confirmar_advertencias: bool = False   # quien asigna leyó las advertencias de estado documental y sigue igual
 
 
 @app.post("/analisis")
@@ -3533,6 +3536,40 @@ def analisis_personal(data: dict):
     except Exception:
         return {"conclusion": conclusion_local_personal()}
 
+def advertencias_documentales(data, vehiculo_encontrado, codigo_vehiculo):
+    """Estado documental del vehículo y de las personas para el destino del viaje (habilitaciones por proyecto, que
+    actualiza Logística › Control documental). No bloquea: son advertencias para corregir y verificar."""
+    campo = obtener_campo_habilitacion(data.destino)
+    if campo is None:
+        return []
+    fmt = lambda iso: "/".join(reversed(str(iso)[:10].split("-"))) if iso else "—"  # noqa: E731
+    advertencias = []
+    if vehiculo_encontrado is None:
+        advertencias.append(f"Vehículo {codigo_vehiculo}: está fuera de la flota, no se puede verificar su estado documental.")
+    elif not esta_habilitado(vehiculo_encontrado, campo):
+        valor = str(vehiculo_encontrado.get(campo) or "").strip() or "sin dato"
+        advertencias.append(f"Vehículo {codigo_vehiculo}: no está habilitado para {data.destino} (habilitación: {valor}).")
+    clave_proyecto = campo.replace("habilitacion_", "")
+    personal = obtener_personal_data()
+    for nombre in [data.chofer] + (data.acompanantes or []):
+        nombre_limpio = (nombre or "").strip()
+        if not nombre_limpio:
+            continue
+        persona = next(
+            (p for p in personal if normalizar_texto(p.get("nombre", "")) == normalizar_texto(nombre_limpio)),
+            None,
+        )
+        if persona is None:
+            advertencias.append(f"{nombre_limpio}: no está en Personal, no se puede verificar su estado documental.")
+            continue
+        hab = (persona.get("habilitaciones") or {}).get(clave_proyecto)
+        if not hab or not hab.get("vencimiento"):
+            advertencias.append(f"{nombre_limpio}: no tiene habilitación cargada para {data.destino}.")
+        elif not esta_habilitado_personal(persona, clave_proyecto):
+            advertencias.append(f"{nombre_limpio}: la habilitación para {data.destino} venció el {fmt(hab.get('vencimiento'))}.")
+    return advertencias
+
+
 @app.post("/recursos")
 def asignar_recursos(data: Recursos):
     with get_sqlite_connection() as conn:
@@ -3554,35 +3591,10 @@ def asignar_recursos(data: Recursos):
     if vehiculo_encontrado is not None and str(vehiculo_encontrado.get("operativo", "NO")).strip().upper() != "SI":
         return {"error": f"El vehiculo {codigo_vehiculo} no esta operativo"}
 
-    campo_habilitacion_vehiculo = obtener_campo_habilitacion(data.destino)
-    if vehiculo_encontrado is not None and campo_habilitacion_vehiculo is not None:
-        if not esta_habilitado(vehiculo_encontrado, campo_habilitacion_vehiculo):
-            return {
-                "error": (
-                    f"El vehiculo {codigo_vehiculo} no esta habilitado "
-                    f"para el destino {data.destino}"
-                )
-            }
-
-    personal = obtener_personal_data()
-    campo_habilitacion = obtener_campo_habilitacion(data.destino)
-
-    if campo_habilitacion is not None:
-        clave_proyecto = campo_habilitacion.replace("habilitacion_", "")
-        nombres_validar = [data.chofer] + (data.acompanantes or [])
-        for nombre in nombres_validar:
-            nombre_limpio = (nombre or "").strip()
-            if not nombre_limpio:
-                continue
-
-            persona = next(
-                (p for p in personal if normalizar_texto(p.get("nombre", "")) == normalizar_texto(nombre_limpio)),
-                None,
-            )
-            if persona is None:
-                return {"error": f"No se encontro en personal: {nombre_limpio}"}
-            if not esta_habilitado_personal(persona, clave_proyecto):
-                return {"error": f"{nombre_limpio} no esta habilitado para el destino {data.destino}"}
+    # El estado documental no bloquea: se advierte y quien asigna confirma (ver advertencias_documentales).
+    advertencias = advertencias_documentales(data, vehiculo_encontrado, codigo_vehiculo)
+    if advertencias and not data.confirmar_advertencias:
+        return {"advertencias": advertencias, "requiere_confirmacion": True}
 
     with get_sqlite_connection() as conn:
         chofer_ocupado = conn.execute(
@@ -3611,8 +3623,10 @@ def asignar_recursos(data: Recursos):
             return {"error": "Viaje no encontrado"}
 
         recursos_data = data.dict()
+        recursos_data.pop("confirmar_advertencias", None)
         recursos_data["vehiculo"] = vehiculo_ingresado
         recursos_data["vehiculo_fuera_flota"] = vehiculo_encontrado is None
+        recursos_data["advertencias_documentales"] = advertencias
 
         viaje["recursos"] = recursos_data
         viaje["estado"] = "ASIGNADO"
@@ -3656,7 +3670,7 @@ def asignar_recursos(data: Recursos):
         sincronizar_gestion_operativa_asignado(conn, orden, recursos_data)
         conn.commit()
 
-    return {"mensaje": "Recursos asignados", "nro_orden": nro_orden}
+    return {"mensaje": "Recursos asignados", "nro_orden": nro_orden, "advertencias": advertencias}
 
 @app.get("/imagenes/editadas/listado")
 def imagenes_editadas_listado():
@@ -13009,6 +13023,128 @@ def quitar_habilitacion_personal(legajo: str, proyecto_id: int):
         )
         conn.commit()
     return {"mensaje": "Habilitación quitada"}
+
+
+# -------- PERSONAL › Control documental (vencimientos de SICOP / MINEXUS por proyecto; lógica en sicop.py) --------
+SICOP_PAGE_PATH = os.path.join(BASE_DIR, "personal_sicop.html")
+SICOP_API = "/personal/sicop/api"
+
+
+def _sicop_ejecutar(operacion, escritura=True):
+    conn = get_sqlite_connection()
+    try:
+        if escritura:
+            conn.execute("BEGIN IMMEDIATE")
+        resultado = operacion(conn)
+        if escritura:
+            conn.commit()
+        return resultado
+    except sicop.SicopError as exc:
+        conn.rollback()
+        raise HTTPException(status_code=exc.status, detail=exc.mensaje)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@app.get("/personal/sicop", response_class=HTMLResponse)
+def sicop_pagina(request: Request):
+    try:
+        _requiere_panel(request, "logistica", sicop.PANEL)
+    except HTTPException:
+        return RedirectResponse("/", status_code=302)
+    return _leer_html(SICOP_PAGE_PATH)
+
+
+@app.get(SICOP_API + "/estado")
+def sicop_estado(request: Request):
+    _requiere_panel(request, "logistica", sicop.PANEL)
+
+    def op(conn):
+        datos = sicop.conciliacion(conn)
+        for proyecto in datos["proyectos"]:
+            proyecto["ultima_aplicacion"] = sicop.ultima_aplicacion(conn, proyecto["id"])
+        datos["importaciones"] = sicop.importaciones(conn)
+        return datos
+    return _sicop_ejecutar(op, escritura=False)
+
+
+async def _sicop_leer_archivos(archivos):
+    leidos = []
+    for archivo in archivos:
+        contenido = await archivo.read()
+        if len(contenido) > 15 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail=f"{archivo.filename}: el archivo supera 15 MB.")
+        leidos.append((archivo.filename, contenido))
+    return leidos
+
+
+@app.post(SICOP_API + "/importar/revisar")
+async def sicop_revisar(request: Request, archivos: list[UploadFile] = File(...)):
+    """Primer paso: reconoce cada archivo y propone el proyecto. No escribe."""
+    _requiere_panel(request, "logistica", sicop.PANEL)
+    leidos = await _sicop_leer_archivos(archivos)
+    return _sicop_ejecutar(lambda conn: [sicop.revisar_archivo(conn, contenido, nombre) for nombre, contenido in leidos],
+                           escritura=False)
+
+
+@app.post(SICOP_API + "/importar")
+async def sicop_importar(request: Request, archivos: list[UploadFile] = File(...), proyectos: list[str] = Form(...)):
+    """Segundo paso: importa cada archivo en el proyecto elegido (mismo orden). Todos o ninguno."""
+    perfil = _requiere_panel(request, "logistica", sicop.PANEL)
+    if len(proyectos) != len(archivos):
+        raise HTTPException(status_code=422, detail="Elegí el proyecto de cada archivo.")
+    leidos = await _sicop_leer_archivos(archivos)
+    return _sicop_ejecutar(lambda conn: [sicop.importar(conn, contenido, nombre, perfil.get("usuario"), proyecto_id)
+                                         for (nombre, contenido), proyecto_id in zip(leidos, proyectos)])
+
+
+@app.put(SICOP_API + "/importaciones/{importacion_id}")
+async def sicop_importacion_proyecto(request: Request, importacion_id: int):
+    _requiere_panel(request, "logistica", sicop.PANEL)
+    datos = await request.json()
+    return _sicop_ejecutar(lambda conn: sicop.cambiar_proyecto_importacion(conn, importacion_id, datos.get("proyecto_id")))
+
+
+@app.put(SICOP_API + "/documentos/{documento_id}")
+async def sicop_documento(request: Request, documento_id: int):
+    perfil = _requiere_panel(request, "logistica", sicop.PANEL)
+    datos = await request.json()
+    return _sicop_ejecutar(lambda conn: sicop.cambiar_criterio(conn, documento_id, datos.get("criterio"), perfil.get("usuario")))
+
+
+@app.post(SICOP_API + "/vinculos")
+async def sicop_vincular(request: Request):
+    perfil = _requiere_panel(request, "logistica", sicop.PANEL)
+    datos = await request.json()
+    return _sicop_ejecutar(lambda conn: sicop.vincular(conn, datos, perfil.get("usuario")))
+
+
+@app.delete(SICOP_API + "/vinculos/{vinculo_id}")
+def sicop_desvincular(request: Request, vinculo_id: int):
+    _requiere_panel(request, "logistica", sicop.PANEL)
+    return _sicop_ejecutar(lambda conn: sicop.quitar_vinculo(conn, vinculo_id))
+
+
+@app.get(SICOP_API + "/proyectos/{proyecto_id}/aplicar")
+def sicop_vista_previa(request: Request, proyecto_id: int):
+    _requiere_panel(request, "logistica", sicop.PANEL)
+    return _sicop_ejecutar(lambda conn: sicop.plan_aplicacion(conn, proyecto_id), escritura=False)
+
+
+@app.post(SICOP_API + "/proyectos/{proyecto_id}/aplicar")
+async def sicop_aplicar(request: Request, proyecto_id: int):
+    perfil = _requiere_panel(request, "logistica", sicop.PANEL)
+    datos = await request.json()
+    return _sicop_ejecutar(lambda conn: sicop.aplicar(conn, proyecto_id, perfil.get("usuario"), datos.get("esperados")))
+
+
+@app.post(SICOP_API + "/proyectos/{proyecto_id}/deshacer")
+def sicop_deshacer(request: Request, proyecto_id: int):
+    perfil = _requiere_panel(request, "logistica", sicop.PANEL)
+    return _sicop_ejecutar(lambda conn: sicop.deshacer(conn, proyecto_id, perfil.get("usuario")))
 
 
 # -------- ALMACEN --------

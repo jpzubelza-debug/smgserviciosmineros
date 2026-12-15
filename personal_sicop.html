@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="google" content="notranslate">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Control documental · SMG</title>
+  <link rel="icon" href="/Imagenes/smg-icono-192.png">
+  <link rel="stylesheet" href="/ui/app.css">
+  <script src="/ui/shell.js"></script>
+  <style>
+    .sc-tabs { border-bottom: 1px solid var(--border); padding-bottom: var(--s2); flex-wrap: wrap; }
+    .sc-tabs .count-badge { margin-left: 6px; }
+    .sc-panel[hidden] { display: none !important; }
+    .sc-proyectos { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(520px, 100%), 1fr)); gap: var(--s4); }
+    .sc-proyecto .card-body { display: flex; flex-direction: column; gap: var(--s3); }
+    .sc-bloque { display: flex; flex-direction: column; gap: var(--s3); }
+    .sc-bloque + .sc-bloque { border-top: 1px solid var(--border); padding-top: var(--s3); }
+    .sc-bloque h3 { margin: 0; font-size: 13px; font-weight: 600; }
+    .sc-bloque h3 .muted { font-weight: 400; }
+    .sc-meta { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); color: var(--text-muted); font-size: 12px; }
+    .sc-meta b { color: var(--text); font-weight: 500; }
+    .sc-cuenta { display: grid; grid-template-columns: 90px repeat(5, minmax(0, 1fr)); gap: var(--s1); align-items: stretch; font-size: 12px; }
+    .sc-cuenta > span:first-child { color: var(--text-muted); align-self: center; }
+    .sc-cuenta button { all: unset; cursor: pointer; border: 1px solid var(--border); border-radius: var(--r-ctl); padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; }
+    .sc-cuenta button:hover { border-color: var(--border-strong); }
+    .sc-cuenta button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .sc-cuenta button b { font-size: 18px; font-weight: 600; color: var(--text); }
+    .sc-cuenta button small { color: var(--text-muted); }
+    .sc-cuenta .ok b { color: var(--success-text); } .sc-cuenta .warn b { color: var(--warning-text); } .sc-cuenta .bad b { color: var(--danger-text); }
+    .sc-acciones { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+    .sc-doc-tbl td, .sc-doc-tbl th { white-space: normal; }
+    .sc-doc-tbl tbody tr { cursor: default; }
+    .sc-inc { display: flex; flex-direction: column; gap: var(--s4); }
+    .sc-inc-grupo .card-head p { margin: 2px 0 0; }
+    .sc-inc .tbl tbody tr, .sc-cfg .tbl tbody tr, .sc-vinc .tbl tbody tr, #imp-body tr { cursor: default; }
+    .sc-inc td { white-space: normal; vertical-align: top; }
+    .sc-cands { display: flex; flex-wrap: wrap; gap: 4px; }
+    .sc-cands .btn { height: 24px; font-size: 11px; }
+    .sc-row-acc { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+    .sc-lista-busq { max-height: 300px; overflow: auto; border: 1px solid var(--border); border-radius: var(--r-ctl); }
+    .sc-lista-busq button { all: unset; display: flex; gap: var(--s3); width: calc(100% - 2 * var(--s3)); padding: 6px var(--s3); cursor: pointer; font-size: 12px; }
+    .sc-lista-busq button:hover, .sc-lista-busq button[aria-pressed="true"] { background: var(--accent-soft); }
+    .sc-lista-busq button .muted { margin-left: auto; }
+    .sc-cfg-proyectos { display: flex; flex-direction: column; gap: var(--s3); }
+    .sc-cfg .seg button { height: 24px; font-size: 11px; padding: 0 var(--s2); }
+    .sc-leyenda { display: grid; grid-template-columns: max-content 1fr; gap: 4px var(--s3); font-size: 12px; color: var(--text-muted); margin: 0; }
+    .sc-leyenda dt { color: var(--text); font-weight: 500; }
+    .sc-leyenda dd { margin: 0; }
+    .sc-falta { color: var(--danger-text); }
+    .sc-aviso { color: var(--warning-text); }
+    td.sc-wrap { white-space: normal; min-width: 220px; }
+    td.sc-nombre { min-width: 240px; }
+    /* Tablas de esta página: columnas a medida del contenido y texto en varias líneas (nombres y documentos largos). */
+    #contenido table.tbl, .modal table.tbl, .drawer table.tbl { table-layout: auto; }
+    #contenido .tbl td, .modal .tbl td, .drawer .tbl td { white-space: normal; overflow: visible; text-overflow: clip; padding-top: 6px; padding-bottom: 6px; }
+    #contenido .tbl td.mono, #contenido .tbl td.num, .modal .tbl td.num, .modal .tbl td.mono { white-space: nowrap; }
+    .sc-cfg .seg { flex-wrap: nowrap; white-space: nowrap; }
+    #imp-body select { min-width: 150px; }
+    /* Vencimientos */
+    .sc-venc { display: flex; flex-direction: column; gap: var(--s4); }
+    .sc-venc button.kpi { font: inherit; color: inherit; text-align: left; cursor: pointer; }
+    .sc-venc button.kpi:hover { border-color: var(--border-strong); }
+    .sc-venc button.kpi:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .sc-venc button.kpi[aria-pressed="true"] { border-color: var(--accent); }
+    .sc-venc .kpi-sub span + span::before { content: " · "; }
+    .sc-cel { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+    .sc-cel-btn { all: unset; cursor: pointer; display: flex; flex-wrap: wrap; gap: 4px; padding: 2px; border-radius: var(--r-ctl); }
+    .sc-cel-btn:hover { background: var(--accent-soft); }
+    .sc-cel-btn:focus-visible { outline: 2px solid var(--accent); }
+    .sc-ok { color: var(--success-text); }
+    #v-body td { vertical-align: top; }
+    #v-body td.sc-docs-td { min-width: 400px; }
+    #v-body td.sc-sis { min-width: 180px; max-width: 260px; }
+    .sc-docs { display: grid; grid-template-columns: max-content 1fr max-content; gap: 4px var(--s2); align-items: baseline; }
+    .sc-docs .chip { justify-self: start; }
+    .sc-docs .num { white-space: nowrap; }
+    .sc-docs summary { grid-column: 1 / -1; cursor: pointer; color: var(--accent); font-size: 12px; }
+    .sc-docs details { display: contents; }
+    .sc-docs details[open] summary { display: none; }
+    #v-matriz tr, #v-body tr { cursor: default; }
+  </style>
+</head>
+
+<body data-titulo="Control documental">
+<div class="app">
+  <aside class="sidebar" id="sidebar" aria-label="Navegación principal"></aside>
+  <div class="main">
+    <header class="topbar" id="topbar"></header>
+
+    <main class="content" id="contenido">
+      <div class="page-head">
+        <div>
+          <h1>Control documental</h1>
+          <p class="page-sub" id="page-sub">Cargando…</p>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn" id="btn-recargar"><svg class="i"><use href="#i-refresh"/></svg>Recargar</button>
+          <button type="button" class="btn btn-primary" id="btn-importar" title="Estado de Situación de SICOP o Próximos vencimientos de MINEXUS"><svg class="i"><use href="#i-upload"/></svg>Importar Excel</button>
+          <input type="file" id="archivo" accept=".xlsx" multiple hidden>
+        </div>
+      </div>
+
+      <nav class="tabs sc-tabs" role="tablist" aria-label="Secciones">
+        <button type="button" class="tab on" role="tab" data-tab="vencimientos" aria-selected="true">Vencimientos<span class="count-badge" id="cnt-venc">0</span></button>
+        <button type="button" class="tab" role="tab" data-tab="resumen" aria-selected="false">Habilitación por proyecto</button>
+        <button type="button" class="tab" role="tab" data-tab="personas" aria-selected="false">Personal<span class="count-badge" id="cnt-personas">0</span></button>
+        <button type="button" class="tab" role="tab" data-tab="vehiculos" aria-selected="false">Vehículos<span class="count-badge" id="cnt-vehiculos">0</span></button>
+        <button type="button" class="tab" role="tab" data-tab="inconsistencias" aria-selected="false">Inconsistencias<span class="count-badge" id="cnt-inc">0</span></button>
+        <button type="button" class="tab" role="tab" data-tab="config" aria-selected="false">Configuración</button>
+      </nav>
+
+      <!-- ============================== Vencimientos ============================== -->
+      <section class="sc-panel sc-venc" data-panel="vencimientos">
+        <div class="kpis" id="v-kpis"></div>
+        <article class="card">
+          <div class="card-head"><div><h2 class="card-title">Por proyecto</h2>
+            <p class="help">Lo que informa cada sistema del cliente. Lo normal es «Sin vencimientos». Clic en una celda para ver el detalle.</p></div></div>
+          <div class="table-wrap" style="max-height:none;min-height:0;margin-top:var(--s3)">
+            <table class="tbl"><thead><tr><th>Proyecto</th><th>Archivos</th><th>Personal</th><th>Vehículos</th><th>Proveedores</th></tr></thead>
+              <tbody id="v-matriz"></tbody></table></div>
+        </article>
+        <article class="card">
+          <div class="toolbar">
+            <div class="search"><svg class="i"><use href="#i-search"/></svg>
+              <input id="v-buscar" class="input" type="search" placeholder="Buscar por nombre, legajo, DNI, dominio o documento" aria-label="Buscar" autocomplete="off"></div>
+            <select class="chip-select" id="v-proyecto" aria-label="Proyecto"></select>
+            <select class="chip-select" id="v-recurso" aria-label="Tipo">
+              <option value="">Tipo: todos</option><option value="Empleado">Personal</option>
+              <option value="Vehiculo">Vehículos</option><option value="Proveedor">Proveedores</option></select>
+            <select class="chip-select" id="v-estado" aria-label="Estado">
+              <option value="">Estado: todos</option><option value="VENCIDO">Vencidos</option>
+              <option value="SEMANA">Vencen en 7 días</option><option value="PROXIMO">Vencen más adelante</option>
+              <option value="ALERTA">Difieren del sistema</option></select>
+            <select class="chip-select" id="v-cargado" aria-label="Registro en SMG">
+              <option value="SI">Cargados en SMG</option><option value="NO">No cargados o de baja</option><option value="">Todos</option></select>
+            <span class="spacer"></span>
+            <span class="muted num" id="v-cuenta"></span>
+          </div>
+          <div class="table-wrap">
+            <table class="tbl"><thead><tr><th>Vence</th><th>Proyecto</th><th>Tipo</th><th>Nombre</th><th>En SMG</th><th>Documentos</th><th>Hoy en el sistema</th></tr></thead>
+              <tbody id="v-body"></tbody></table></div>
+        </article>
+      </section>
+
+      <!-- ============================== Habilitación por proyecto ============================== -->
+      <section class="sc-panel" data-panel="resumen" hidden>
+        <div class="sc-proyectos" id="proyectos"></div>
+      </section>
+
+      <!-- ============================== Personal / Vehículos ============================== -->
+      <section class="sc-panel card" data-panel="lista" hidden>
+        <div class="toolbar">
+          <div class="search"><svg class="i"><use href="#i-search"/></svg>
+            <input id="buscar" class="input" type="search" placeholder="Buscar" aria-label="Buscar" autocomplete="off"></div>
+          <select class="chip-select" id="f-proyecto" aria-label="Proyecto"></select>
+          <select class="chip-select" id="f-estado" aria-label="Estado">
+            <option value="">Estado: todos</option>
+            <option value="VIGENTE">Vigente</option>
+            <option value="POR_VENCER">Por vencer (≤ 30 días)</option>
+            <option value="VENCIDO">Vencido</option>
+            <option value="SIN_HABILITACION">Sin habilitación</option>
+            <option value="INC">Con inconsistencia</option>
+          </select>
+          <span class="spacer"></span>
+          <span class="muted num" id="lista-cuenta"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="tbl" id="tabla"><thead id="tabla-head"></thead><tbody id="tabla-body"></tbody></table>
+        </div>
+      </section>
+
+      <!-- ============================== Inconsistencias ============================== -->
+      <section class="sc-panel" data-panel="inconsistencias" hidden>
+        <div class="toolbar" style="padding-left:0">
+          <div class="seg" role="group" aria-label="Recurso" id="f-inc-recurso">
+            <button type="button" data-v="" aria-pressed="true">Todas</button>
+            <button type="button" data-v="Empleado" aria-pressed="false">Personal</button>
+            <button type="button" data-v="Vehiculo" aria-pressed="false">Vehículos</button>
+          </div>
+          <div class="search"><svg class="i"><use href="#i-search"/></svg>
+            <input id="buscar-inc" class="input" type="search" placeholder="Buscar" aria-label="Buscar inconsistencias" autocomplete="off"></div>
+        </div>
+        <div class="sc-inc" id="inconsistencias"></div>
+        <section class="card sc-vinc" style="margin-top:var(--s4)">
+          <div class="card-head"><div><h2 class="card-title">Resueltas a mano</h2>
+            <p class="help">Asignaciones e ignorados. Valen para todos los proyectos y para las próximas importaciones. «Deshacer» vuelve a dejarla pendiente.</p></div></div>
+          <div class="table-wrap" style="max-height:360px;min-height:0;margin-top:var(--s3)">
+            <table class="tbl"><thead><tr><th>Recurso</th><th>Identificador del archivo</th><th>Descripción</th><th>Resolución</th><th>Por</th><th></th></tr></thead>
+              <tbody id="vinculos"></tbody></table>
+          </div>
+        </section>
+      </section>
+
+      <!-- ============================== Configuración ============================== -->
+      <section class="sc-panel sc-cfg" data-panel="config" hidden>
+        <article class="card" style="margin-bottom:var(--s4)">
+          <div class="card-head"><h2 class="card-title">Cómo se calcula la habilitación</h2></div>
+          <div class="card-body">
+            <dl class="sc-leyenda">
+              <dt>Obligatorio</dt><dd>Si no tiene fecha deja a la persona o vehículo sin habilitación. La habilitación vence con el primero que vence.</dd>
+              <dt>Alcanza con uno</dt><dd>De todos los documentos marcados así cuenta el de fecha más lejana (por ejemplo, solicitud de ingreso con o sin vehículo). Si ninguno tiene fecha, deja sin habilitación.</dd>
+              <dt>Condicionante</dt><dd>No bloquea ni cuenta para el vencimiento: se muestra como aviso cuando falta o está vencido.</dd>
+              <dt>No se controla</dt><dd>No se tiene en cuenta.</dd>
+            </dl>
+            <p class="help" style="margin-top:var(--s3)">Se calcula con el Estado de Situación (SICOP), que trae todos los documentos. Los Próximos vencimientos (MINEXUS) solo traen lo que vence en una semana: al aplicar, solo acortan (adelantan la fecha del personal al vencimiento informado y ponen NO a los vehículos con un vencimiento ya pasado); nunca alargan ni crean una habilitación. Fechas del año 2050 en adelante: SICOP las usa para «no vence». Fechas del 2000 o anteriores se toman como falta de fecha y se informan.</p>
+          </div>
+        </article>
+        <article class="card" style="margin-bottom:var(--s4)">
+          <div class="card-head"><div><h2 class="card-title">Importaciones</h2>
+            <p class="help">Si un archivo se importó en el proyecto equivocado, cambialo acá. Una importación ya aplicada se cambia después de deshacer la aplicación.</p></div></div>
+          <div class="table-wrap" style="max-height:360px;min-height:0;margin-top:var(--s3)">
+            <table class="tbl"><thead><tr><th>Importado</th><th>Archivo</th><th>Tipo</th><th>Empresa / origen</th><th>Proyecto</th></tr></thead>
+              <tbody id="importaciones"></tbody></table>
+          </div>
+        </article>
+        <div id="config" class="sc-cfg-proyectos"></div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- ============================== Drawer: detalle de documentos ============================== -->
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+  <div class="drawer-head">
+    <div><h2 id="drawer-title">Detalle</h2><p id="drawer-sub"></p></div>
+    <button type="button" class="btn btn-ghost btn-icon" data-cerrar-drawer aria-label="Cerrar"><svg class="i"><use href="#i-x"/></svg></button>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+  <div class="drawer-foot"><button type="button" class="btn" data-cerrar-drawer>Cerrar</button></div>
+</aside>
+
+<!-- ============================== Modal: importar (elegir proyecto) ============================== -->
+<div class="modal" id="modal-importar" hidden>
+  <div class="modal-panel md" role="dialog" aria-modal="true" aria-labelledby="imp-title">
+    <div class="modal-head"><h2 id="imp-title">Importar</h2><span class="spacer"></span>
+      <button type="button" class="btn btn-ghost btn-icon" data-cerrar-modal aria-label="Cerrar"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div class="modal-body">
+      <p class="help">Elegí el proyecto de cada archivo. El cliente que figura en el archivo no siempre es el del sitio (por ejemplo, GEMAR contrata servicios en Sales de Jujuy), por eso se elige acá. La próxima vez se propone el mismo.</p>
+      <div class="table-wrap" style="max-height:none;min-height:0"><table class="tbl">
+        <thead><tr><th>Archivo</th><th>Tipo</th><th>Contenido</th><th>Proyecto</th></tr></thead>
+        <tbody id="imp-body"></tbody></table></div>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn" data-cerrar-modal>Cancelar</button>
+      <button type="button" class="btn btn-primary" id="imp-ok">Importar</button></div>
+  </div>
+</div>
+
+<!-- ============================== Modal: asignar / dar de alta ============================== -->
+<div class="modal" id="modal-resolver" hidden>
+  <div class="modal-panel sm" role="dialog" aria-modal="true" aria-labelledby="res-title">
+    <div class="modal-head"><h2 id="res-title">Asignar</h2><span class="spacer"></span>
+      <button type="button" class="btn btn-ghost btn-icon" data-cerrar-modal aria-label="Cerrar"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div class="modal-body" id="res-body"></div>
+    <div class="modal-foot"><button type="button" class="btn" data-cerrar-modal>Cancelar</button>
+      <button type="button" class="btn btn-primary" id="res-ok">Guardar</button></div>
+  </div>
+</div>
+
+<!-- ============================== Modal: aplicar al sistema ============================== -->
+<div class="modal" id="modal-aplicar" hidden>
+  <div class="modal-panel md" role="dialog" aria-modal="true" aria-labelledby="ap-title">
+    <div class="modal-head"><h2 id="ap-title">Aplicar al sistema</h2><span class="spacer"></span>
+      <button type="button" class="btn btn-ghost btn-icon" data-cerrar-modal aria-label="Cerrar"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div class="modal-body" id="ap-body"></div>
+    <div class="modal-foot"><button type="button" class="btn" data-cerrar-modal>Cancelar</button>
+      <button type="button" class="btn btn-primary" id="ap-ok">Aplicar</button></div>
+  </div>
+</div>
+
+<script>
+(() => {
+const { $, $$, escapeHtml: h, pedirJson, toast, confirmar } = window.SMG;
+const API = "/personal/sicop/api";
+const ESTADOS = {
+  VIGENTE: ["Vigente", "chip-ok"], POR_VENCER: ["Por vencer", "chip-warn"], VENCIDO: ["Vencido", "chip-bad"],
+  SIN_HABILITACION: ["Sin habilitación", "chip-bad"],
+};
+const CRITERIOS = [["OBLIGATORIO", "Obligatorio"], ["ALTERNATIVO", "Alcanza con uno"], ["CONDICIONANTE", "Condicionante"], ["NO_CONTROLA", "No se controla"]];
+const INC = {
+  NO_ENCONTRADO: { Empleado: ["No está en el sistema", "Ningún legajo tiene este CUIL o DNI. Asignalo a un legajo (y si corresponde corregí el CUIL), dalo de alta o ignoralo si no es personal de SMG."],
+                   Vehiculo: ["No está en el sistema", "Ningún vehículo tiene este dominio, chasis o motor. Asignalo a uno existente, dalo de alta o ignoralo."] },
+  DUPLICADO: { Empleado: ["CUIL en más de un legajo", "Varios legajos tienen el mismo CUIL o DNI. Elegí cuál corresponde; después corregí el CUIL del otro en Personal."],
+               Vehiculo: ["Coincide con más de un vehículo", "El identificador coincide con varios vehículos. Elegí cuál corresponde."] },
+  INACTIVO: { Empleado: ["De baja en SMG, sigue en el cliente", "El legajo está inactivo: no se le escribe habilitación. Pedí la baja en el sistema del cliente, o asignalo a otro legajo si es un error."],
+              Vehiculo: ["Inactivo en SMG, sigue en el cliente", "El vehículo está dado de baja: no se le escribe habilitación. Pedí la baja en el sistema del cliente o asignalo a otro."] },
+  VINCULO_ROTO: { Empleado: ["Asignado a un legajo que ya no existe", "Volvé a asignarlo."], Vehiculo: ["Asignado a un vehículo que ya no existe", "Volvé a asignarlo."] },
+};
+const ALCANCE = { ESTADO: "Estado completo", PROXIMOS: "Próximos vencimientos" };
+const DIAS = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
+let D = null;                 // datos de /estado
+let tab = "vencimientos";
+let incRecurso = "";
+let personalSistema = null, vehiculosSistema = null;
+
+const fmtF = (iso) => iso ? iso.slice(0, 10).split("-").reverse().join("/") : "—";
+const diaSemana = (iso) => iso ? DIAS[new Date(`${iso.slice(0, 10)}T12:00:00`).getDay()] : "";
+const chipEstado = (e) => { const [t, c] = ESTADOS[e] || [e || "—", "chip-muted"]; return `<span class="chip ${c}">${h(t)}</span>`; };
+const fold = (t) => String(t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase();
+const palabras = (t) => fold(t).replace(/[^A-Z ]/g, " ").split(/\s+/).filter(Boolean).sort().join(" ");
+const mismoNombre = (a, b) => palabras(a) === palabras(b);   // mismo nombre en otro orden («NOMBRE APELLIDO»)
+const origenTxt = (imp) => imp ? [imp.sistema, imp.origen].filter(Boolean).join(" · ") : "";
+const opcionesProyecto = (sel, vacio) => `${vacio ? `<option value="">${vacio}</option>` : ""}` +
+  (D ? D.todos_los_proyectos : []).map((p) => `<option value="${p.id}" ${String(p.id) === String(sel) ? "selected" : ""}>${h(p.nombre)}</option>`).join("");
+
+async function cargar() {
+  try { D = await pedirJson(`${API}/estado`); }
+  catch (e) { $("#page-sub").textContent = e.message; return; }
+  $("#page-sub").textContent = D.proyectos.length
+    ? `Vencimientos importados de los sistemas de los clientes (SICOP, MINEXUS) · ${D.proyectos.map((p) => p.nombre).join(", ")}`
+    : "Todavía no se importó ningún archivo. Importá el Estado de Situación de SICOP o los Próximos vencimientos de MINEXUS.";
+  $("#cnt-personas").textContent = D.personas.length;
+  $("#cnt-vehiculos").textContent = D.vehiculos.length;
+  $("#cnt-venc").textContent = D.vencimientos.filter((g) => g.cargado).length;
+  $("#cnt-inc").textContent = D.inconsistencias.length;
+  const opts = `<option value="">Proyecto: todos</option>` + D.proyectos.map((p) => `<option value="${p.id}">${h(p.nombre)}</option>`).join("");
+  ["#f-proyecto", "#v-proyecto"].forEach((s) => { const v = $(s).value; $(s).innerHTML = opts; $(s).value = v; });
+  pintar();
+}
+
+function pintar() {
+  $$(".sc-tabs .tab").forEach((b) => { const on = b.dataset.tab === tab; b.classList.toggle("on", on); b.setAttribute("aria-selected", on); });
+  const panel = tab === "personas" || tab === "vehiculos" ? "lista" : tab;
+  $$(".sc-panel").forEach((p) => { p.hidden = p.dataset.panel !== panel; });
+  if (!D) return;
+  if (tab === "resumen") pintarResumen();
+  else if (panel === "lista") pintarLista();
+  else if (tab === "vencimientos") pintarVencimientos();
+  else if (tab === "inconsistencias") pintarInconsistencias();
+  else if (tab === "config") pintarConfig();
+}
+
+// ------------------------------------------------------------------ Resumen
+function pintarResumen() {
+  if (!D.proyectos.length) {
+    $("#proyectos").innerHTML = `<div class="card empty-state"><svg class="i"><use href="#i-upload"/></svg><b>Sin importaciones</b>Exportá el Estado de Situación desde SICOP o los Próximos vencimientos desde MINEXUS e importalos con el botón de arriba.</div>`;
+    return;
+  }
+  const cuenta = (etiqueta, total, botones) => `<div class="sc-cuenta"><span>${etiqueta}<br><b class="num">${total}</b></span>
+    ${botones.map(([attrs, c, t, n]) => `<button type="button" class="${n ? c : ""}" ${attrs}><b class="num">${n}</b><small>${t}</small></button>`).join("")}</div>`;
+  const filaEstado = (pid, rec, r, etiqueta) => cuenta(etiqueta, r.total,
+    [["VIGENTE", "ok", "Vigentes", r.vigente], ["POR_VENCER", "warn", "Por vencer", r.por_vencer], ["VENCIDO", "bad", "Vencidos", r.vencido],
+     ["SIN_HABILITACION", "bad", "Sin habilitación", r.sin_habilitacion], ["INC", "warn", "Inconsistencias", r.inconsistencias]]
+      .map(([e, c, t, n]) => [`data-ir="${rec}" data-proyecto="${pid}" data-estado="${e}"`, c, t, n]));
+  $("#proyectos").innerHTML = D.proyectos.map((p) => {
+    const est = p.estado_imp, prox = p.proximos_imp, ua = p.ultima_aplicacion, rp = p.resumen_proximos;
+    const bloqueEstado = est ? `<div class="sc-bloque">
+        <h3>Estado completo <span class="muted">· ${h(origenTxt(est))}</span></h3>
+        <div class="sc-meta"><span>Actualizado: <b>${h(est.actualizado || "—")}</b></span><span>Archivo: <b>${h(est.archivo || "—")}</b></span>
+          <span>Importado: <b>${h(est.created_at)}</b> por ${h(est.importado_por || "—")}</span>
+          <span>${est.aplicada_at ? `Aplicado: <b>${h(est.aplicada_at)}</b>` : `<span class="sc-aviso">Esta importación todavía no se aplicó</span>`}</span></div>
+        ${filaEstado(p.id, "personas", p.resumen.personas, "Personal")}${filaEstado(p.id, "vehiculos", p.resumen.vehiculos, "Vehículos")}
+        <p class="help">Los estados cuentan solo lo conciliado con el sistema; lo demás está en Inconsistencias.</p>
+        <div class="sc-acciones">
+          <button type="button" class="btn btn-primary btn-sm" data-aplicar="${p.id}"><svg class="i i-sm"><use href="#i-check"/></svg>Ver cambios y aplicar</button>
+          ${ua ? `<button type="button" class="btn btn-sm" data-deshacer="${p.id}" title="Aplicado ${h(ua.aplicado_at)} por ${h(ua.aplicado_por || "—")}"><svg class="i i-sm"><use href="#i-history"/></svg>Deshacer última aplicación (${ua.cambios})</button>` : ""}
+        </div></div>` : "";
+    const bloqueProx = prox ? `<div class="sc-bloque">
+        <h3>Próximos vencimientos <span class="muted">· ${h(origenTxt(prox))}</span></h3>
+        <div class="sc-meta"><span>Período: <b>${h(prox.periodo || "—")}</b></span><span>Generado: <b>${h(prox.actualizado || "—")}</b></span>
+          <span>Archivo: <b>${h(prox.archivo || "—")}</b></span><span>Importado: <b>${h(prox.created_at)}</b> por ${h(prox.importado_por || "—")}</span></div>
+        ${p.proximos_desactualizado ? `<p class="sc-aviso">El período del archivo ya pasó: importá el de esta semana.</p>` : ""}
+        ${cuenta("Vencen", rp.total, [
+          [`data-ir-venc="Empleado" data-proyecto="${p.id}"`, "", "Personal", rp.personas],
+          [`data-ir-venc="Vehiculo" data-proyecto="${p.id}"`, "", "Vehículos", rp.vehiculos],
+          [`data-ir-venc="Proveedor" data-proyecto="${p.id}"`, "", "Proveedores", rp.proveedores],
+          [`data-ir-venc="ALERTA" data-proyecto="${p.id}"`, "warn", "Difieren del sistema", rp.alertas],
+          [`data-ir="INC-PROX" data-proyecto="${p.id}"`, "warn", "Inconsistencias", rp.inconsistencias]])}
+        ${est ? "" : `<p class="help">Sin Estado de Situación, «Aplicar» solo acorta: adelanta la habilitación del personal al vencimiento informado y pone NO a los vehículos vencidos. Una habilitación renovada se alarga cargando la fecha en Personal.</p>
+        <div class="sc-acciones">
+          <button type="button" class="btn btn-primary btn-sm" data-aplicar="${p.id}"><svg class="i i-sm"><use href="#i-check"/></svg>Ver cambios y aplicar</button>
+          ${ua ? `<button type="button" class="btn btn-sm" data-deshacer="${p.id}" title="Aplicado ${h(ua.aplicado_at)} por ${h(ua.aplicado_por || "—")}"><svg class="i i-sm"><use href="#i-history"/></svg>Deshacer última aplicación (${ua.cambios})</button>` : ""}
+        </div>`}
+      </div>` : "";
+    return `<article class="card sc-proyecto">
+      <div class="card-head"><h2 class="card-title">${h(p.nombre)}</h2></div>
+      <div class="card-body">${bloqueEstado}${bloqueProx}</div></article>`;
+  }).join("");
+}
+
+// ------------------------------------------------------------------ Personal / Vehículos
+function filasLista() {
+  const filas = tab === "personas" ? D.personas : D.vehiculos;
+  const q = fold($("#buscar").value.trim()), pro = $("#f-proyecto").value, est = $("#f-estado").value;
+  return filas.filter((f) => {
+    if (pro && String(f.proyecto_id) !== pro) return false;
+    if (est === "INC") { if (f.conciliacion === "OK" || f.conciliacion === "IGNORADO") return false; }
+    else if (est && (f.estado !== est || f.conciliacion !== "OK")) return false;
+    if (!q) return true;
+    return fold([f.descripcion, f.identificador, f.legajo, f.codigo, f.nombre_sistema, f.dominio_sistema].join(" ")).includes(q);
+  });
+}
+function celdaConciliacion(f) {
+  if (f.conciliacion === "IGNORADO") return `<span class="chip chip-muted">Ignorado</span>`;
+  if (f.conciliacion && f.conciliacion !== "OK") return `<span class="chip chip-warn">${h(INC[f.conciliacion][f.recurso][0])}</span>`;
+  return "";
+}
+const esInactivo = (f) => f.activo_sistema && (fold(f.activo_sistema) === "INACTIVO" || fold(f.activo_sistema) === "NO");
+function celdaEnSmg(f) {
+  if (f.conciliacion === "OK" || f.conciliacion === "INACTIVO") {
+    const inactivo = esInactivo(f);
+    return `<span class="chip ${inactivo ? "chip-muted" : "chip-ok"}">${inactivo ? "Inactivo" : "Activo"}</span>`;
+  }
+  return celdaConciliacion(f);
+}
+function celdaDetalle(f) {
+  if (f.estado === "SIN_HABILITACION") return `<span class="sc-falta">${h(f.motivo || "")}</span>`;
+  const avisos = f.avisos.length ? `<br><span class="sc-aviso">${f.avisos.length} aviso${f.avisos.length > 1 ? "s" : ""}: ${h(f.avisos.map((a) => a.documento).join(", "))}</span>` : "";
+  return `${h(f.documento_vence || "")}${avisos}`;
+}
+function pintarLista() {
+  const personas = tab === "personas";
+  $("#buscar").placeholder = personas ? "Buscar por nombre, legajo o CUIL" : "Buscar por código, dominio o descripción";
+  $("#tabla-head").innerHTML = personas
+    ? `<tr><th>Proyecto</th><th>Legajo</th><th>Empleado</th><th>CUIL (archivo)</th><th>En SMG</th><th>Estado en el archivo</th><th>Vence</th><th>Documento que vence / falta</th><th>Hoy en el sistema</th></tr>`
+    : `<tr><th>Proyecto</th><th>Código</th><th>Vehículo</th><th>Identificador (archivo)</th><th>En SMG</th><th>Estado en el archivo</th><th>Vence</th><th>Documento que vence / falta</th><th>Hoy en el sistema</th></tr>`;
+  const filas = filasLista();
+  $("#lista-cuenta").textContent = `${filas.length} de ${(personas ? D.personas : D.vehiculos).length}`;
+  $("#tabla-body").innerHTML = filas.length ? filas.map((f, i) => {
+    const sistema = personas ? (f.vencimiento_sistema ? fmtF(f.vencimiento_sistema) : (f.conciliacion === "OK" ? "Sin fecha" : "—"))
+                             : (f.habilitacion_sistema || (f.conciliacion === "OK" ? "—" : ""));
+    const cambia = f.conciliacion === "OK" && (personas
+      ? (f.vencimiento_sistema || null) !== (f.estado === "SIN_HABILITACION" ? null : f.vencimiento || null)
+      : (f.habilitacion_sistema || null) !== (["VIGENTE", "POR_VENCER"].includes(f.estado) ? "SI" : "NO"));
+    return `<tr data-i="${i}" tabindex="0" class="${esInactivo(f) ? "inactivo" : ""}">
+      <td title="${h(origenTxt(f))}">${h(f.proyecto)}</td>
+      <td class="mono">${h((personas ? f.legajo : f.codigo) || "—")}</td>
+      <td class="sc-nombre">${h(f.nombre_sistema || f.descripcion)}${f.nombre_sistema && !mismoNombre(f.nombre_sistema, f.descripcion) ? `<br><span class="muted">En el archivo: ${h(f.descripcion)}</span>` : ""}</td>
+      <td class="mono">${h(f.identificador)}${f.cuil_distinto ? `<br><span class="sc-aviso" title="CUIL del legajo: ${h(f.cuil_sistema || "")}">≠ legajo</span>` : ""}</td>
+      <td>${celdaEnSmg(f)}</td>
+      <td>${chipEstado(f.estado)}</td>
+      <td class="num">${fmtF(f.vencimiento)}</td>
+      <td class="sc-wrap">${celdaDetalle(f)}</td>
+      <td class="num">${h(sistema)}${cambia ? ` <span class="chip chip-accent" title="Cambia al aplicar">cambia</span>` : ""}</td></tr>`;
+  }).join("") : `<tr><td colspan="9" class="empty"><b>Sin resultados</b>Probá con otros filtros.</td></tr>`;
+  $("#tabla-body")._filas = filas;
+}
+function abrirDetalle(f) {
+  $("#drawer-title").textContent = f.nombre_sistema || f.descripcion;
+  $("#drawer-sub").textContent = `${f.proyecto} · ${origenTxt(f)} · ${f.recurso === "Empleado" ? "CUIL" : "Identificador"} ${f.identificador}`;
+  const docs = [...f.documentos].sort((a, b) => (a.fecha || "0").localeCompare(b.fecha || "0"));
+  $("#drawer-body").innerHTML = `
+    <p>${chipEstado(f.estado)} ${f.vencimiento ? `vence el <b>${fmtF(f.vencimiento)}</b> (${h(f.documento_vence || "")})` : h(f.motivo || "")}</p>
+    ${f.anomalias.length ? `<div class="callout warn">${f.anomalias.map(h).join("<br>")}</div>` : ""}
+    <table class="tbl sc-doc-tbl"><thead><tr><th>Documento</th><th>Criterio</th><th>Vence</th><th>En el archivo</th></tr></thead><tbody>
+    ${docs.map((d) => `<tr><td>${h(d.tipo)}${d.periodo ? ` <span class="muted">${h(d.periodo)}</span>` : ""}</td>
+      <td class="muted">${h((CRITERIOS.find((c) => c[0] === d.criterio) || [, d.criterio])[1])}</td>
+      <td class="num">${d.fecha ? (d.fecha >= "2050" ? "No vence" : fmtF(d.fecha)) : `<span class="sc-falta">Sin fecha</span>`}</td>
+      <td>${h(d.motivo)}${d.anomalia ? `<br><span class="sc-aviso">${h(d.anomalia)}</span>` : ""}</td></tr>`).join("")}
+    </tbody></table>`;
+  $("#drawer").hidden = false; $("#scrim").hidden = false;
+}
+const cerrarDrawer = () => { $("#drawer").hidden = true; $("#scrim").hidden = true; };
+
+// ------------------------------------------------------------------ Vencimientos
+const TIPOS = [["Empleado", "Personal", "Personas"], ["Vehiculo", "Vehículos", "Vehículos"], ["Proveedor", "Proveedores", "Proveedores"]];
+const EST_VENC = { VENCIDO: ["Vencido", "chip-bad"], FALTA: ["Sin fecha", "chip-bad"], SEMANA: ["Vence en 7 días", "chip-warn"], PROXIMO: ["Vence más adelante", "chip-muted"] };
+const chipVenc = (e) => { const [t, c] = EST_VENC[e] || [e, "chip-muted"]; return `<span class="chip ${c}">${h(t)}</span>`; };
+function contarVenc(grupos) {
+  return { total: grupos.length, vencido: grupos.filter((g) => g.estado === "VENCIDO" || g.estado === "FALTA").length,
+           semana: grupos.filter((g) => g.estado === "SEMANA").length, proximo: grupos.filter((g) => g.estado === "PROXIMO").length };
+}
+const partesVenc = (c) => [c.vencido && `<span class="chip chip-bad">${c.vencido} vencido${c.vencido > 1 ? "s" : ""}</span>`,
+  c.semana && `<span class="chip chip-warn">${c.semana} en 7 días</span>`, c.proximo && `<span class="chip chip-muted">${c.proximo} más adelante</span>`].filter(Boolean).join("");
+function pintarVencimientos() {
+  const cargados = D.vencimientos.filter((g) => g.cargado);
+  const filtroRec = $("#v-recurso").value;
+  // Panorama general: cargados en SMG (y proveedores), separados por tipo.
+  $("#v-kpis").innerHTML = TIPOS.map(([rec, titulo]) => {
+    const grupos = cargados.filter((g) => g.recurso === rec), c = contarVenc(grupos);
+    const fuera = D.vencimientos.filter((g) => g.recurso === rec && !g.cargado).length;
+    const nivel = c.vencido ? "is-danger" : c.semana ? "is-warning" : c.total ? "" : "is-success";
+    return `<button type="button" class="card kpi ${nivel}" data-v-rec="${rec}" aria-pressed="${filtroRec === rec}">
+      <span class="kpi-label">${titulo}</span>
+      <span class="kpi-value num">${c.total ? c.total : "✓"}${c.total ? `<small>con vencimientos</small>` : `<small>sin vencimientos</small>`}</span>
+      <span class="kpi-sub">${c.total ? [c.vencido && `<span>${c.vencido} vencido${c.vencido > 1 ? "s" : ""}</span>`, c.semana && `<span>${c.semana} en 7 días</span>`, c.proximo && `<span>${c.proximo} más adelante</span>`].filter(Boolean).join("") : "Nada vence en los próximos 30 días"}</span>
+      ${fuera ? `<span class="kpi-sub sc-aviso">${fuera} más que no están cargados en SMG o están de baja</span>` : ""}</button>`;
+  }).join("");
+  // Por proyecto.
+  $("#v-matriz").innerHTML = D.proyectos.length ? D.proyectos.map((p) => {
+    const archivos = [p.estado_imp && `SICOP · actualizado ${h(p.estado_imp.actualizado || p.estado_imp.created_at)}`,
+      p.proximos_imp && `MINEXUS · ${h(p.proximos_imp.periodo || p.proximos_imp.created_at)}${p.proximos_desactualizado ? ` <span class="sc-aviso">· el período ya pasó, importá el de esta semana</span>` : ""}`].filter(Boolean).join("<br>");
+    const celdas = TIPOS.map(([rec]) => {
+      const grupos = cargados.filter((g) => g.proyecto_id === p.id && g.recurso === rec), c = contarVenc(grupos);
+      const fuera = D.vencimientos.filter((g) => g.proyecto_id === p.id && g.recurso === rec && !g.cargado).length;
+      return `<td><div class="sc-cel">${c.total
+        ? `<button type="button" class="sc-cel-btn" data-v-ir="${rec}" data-proyecto="${p.id}" data-cargado="SI">${partesVenc(c)}</button>`
+        : `<span class="sc-ok">✓ Sin vencimientos</span>`}${fuera ? `<button type="button" class="sc-cel-btn muted" data-v-ir="${rec}" data-proyecto="${p.id}" data-cargado="NO" title="No están cargados en SMG o están de baja">+${fuera} fuera de SMG</button>` : ""}</div></td>`;
+    }).join("");
+    return `<tr><td><b>${h(p.nombre)}</b></td><td class="sc-wrap muted">${archivos}</td>${celdas}</tr>`;
+  }).join("") : `<tr><td colspan="5" class="empty"><b>Sin importaciones</b>Importá el Estado de Situación de SICOP o los Próximos vencimientos de MINEXUS.</td></tr>`;
+  // Detalle individual.
+  const q = fold($("#v-buscar").value.trim()), pro = $("#v-proyecto").value, est = $("#v-estado").value, car = $("#v-cargado").value;
+  const filas = D.vencimientos.filter((g) => {
+    if (pro && String(g.proyecto_id) !== pro) return false;
+    if (filtroRec && g.recurso !== filtroRec) return false;
+    if (car && (car === "SI") !== g.cargado) return false;
+    if (est === "ALERTA") { if (!g.alerta) return false; }
+    else if (est === "VENCIDO") { if (g.estado !== "VENCIDO" && g.estado !== "FALTA") return false; }
+    else if (est && g.estado !== est) return false;
+    return !q || fold([g.descripcion, g.identificador, g.legajo, g.codigo, g.nombre_sistema, g.dominio_sistema,
+                       ...g.documentos.map((d) => d.tipo)].join(" ")).includes(q);
+  });
+  $("#v-cuenta").textContent = `${filas.length} de ${D.vencimientos.length}`;
+  $("#v-body").innerHTML = filas.length ? filas.map((g) => {
+    const persona = g.recurso === "Empleado", vehiculo = g.recurso === "Vehiculo";
+    const enSmg = g.recurso === "Proveedor" ? `<span class="muted">Proveedor</span>`
+      : (g.conciliacion === "OK" || g.conciliacion === "INACTIVO")
+        ? `<span class="mono">${h(g.legajo || g.codigo)}</span>${esInactivo(g) ? ` <span class="chip chip-muted">Inactivo</span>` : ""}`
+        : g.conciliacion ? celdaConciliacion(g) : `<span class="muted">—</span>`;
+    const sistema = g.conciliacion !== "OK" ? "" : persona ? (g.vencimiento_sistema ? `Habilitado hasta ${fmtF(g.vencimiento_sistema)}` : (g.alerta ? "" : "Sin fecha de habilitación"))
+      : (g.habilitacion_sistema ? `Habilitado: ${g.habilitacion_sistema}` : "—");
+    const doc = (d) => `${chipVenc(d.estado)}<span>${h(d.tipo)}${d.periodo ? ` <span class="muted">${h(d.periodo)}</span>` : ""}</span>
+      <span class="num muted" title="${h(d.sistema)}">${fmtF(d.fecha)}</span>`;
+    const VISIBLES = 3, resto = g.documentos.length - VISIBLES;
+    const docs = g.documentos.slice(0, resto > 1 ? VISIBLES : undefined).map(doc).join("")
+      + (resto > 1 ? `<details><summary>Ver ${resto} más</summary>${g.documentos.slice(VISIBLES).map(doc).join("")}</details>` : "");
+    return `<tr class="${esInactivo(g) ? "inactivo" : ""}">
+      <td class="num">${diaSemana(g.fecha)} ${fmtF(g.fecha)}</td>
+      <td>${h(g.proyecto)}</td>
+      <td>${persona ? "Persona" : vehiculo ? "Vehículo" : "Proveedor"}</td>
+      <td class="sc-nombre">${h(g.nombre_sistema || g.descripcion)}<br><span class="muted mono">${h(g.identificador || "")}</span>${g.nombre_sistema && !mismoNombre(g.nombre_sistema, g.descripcion) ? `<br><span class="muted">En el archivo: ${h(g.descripcion)}</span>` : ""}</td>
+      <td>${enSmg}</td>
+      <td class="sc-docs-td"><div class="sc-docs">${docs}</div><span class="muted" style="font-size:11px">${h(g.sistemas.join(" + "))}</span></td>
+      <td class="sc-sis">${h(sistema)}${g.alerta ? `${sistema ? "<br>" : ""}<span class="sc-aviso">${h(g.alerta)}</span>` : ""}</td></tr>`;
+  }).join("") : `<tr><td colspan="7" class="empty"><b>${D.vencimientos.length ? "Sin resultados" : "Sin vencimientos"}</b>${D.vencimientos.length ? "Probá con otros filtros." : "Nada vencido ni por vencer en los archivos importados."}</td></tr>`;
+}
+
+// ------------------------------------------------------------------ Inconsistencias
+function pintarInconsistencias() {
+  $$("#f-inc-recurso button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === incRecurso));
+  const q = fold($("#buscar-inc").value.trim());
+  const lista = D.inconsistencias.filter((i) => (!incRecurso || i.recurso === incRecurso)
+    && (!q || fold([i.identificador, i.descripcion, i.destino, i.nombre_sistema].join(" ")).includes(q)));
+  const grupos = {};
+  lista.forEach((i) => { (grupos[`${i.recurso}|${i.tipo}`] = grupos[`${i.recurso}|${i.tipo}`] || []).push(i); });
+  const orden = ["DUPLICADO", "NO_ENCONTRADO", "INACTIVO", "VINCULO_ROTO"];
+  const claves = Object.keys(grupos).sort((a, b) => a.split("|")[0].localeCompare(b.split("|")[0]) || orden.indexOf(a.split("|")[1]) - orden.indexOf(b.split("|")[1]));
+  $("#inconsistencias").innerHTML = claves.length ? claves.map((k) => {
+    const [recurso, tipo] = k.split("|");
+    const [titulo, ayuda] = INC[tipo][recurso];
+    return `<section class="card sc-inc-grupo"><div class="card-head"><div>
+        <h2 class="card-title">${recurso === "Empleado" ? "Personal" : "Vehículos"} · ${h(titulo)} <span class="count-badge">${grupos[k].length}</span></h2>
+        <p class="help">${h(ayuda)}</p></div></div>
+      <div class="table-wrap" style="max-height:480px;min-height:0;margin-top:var(--s3)"><table class="tbl">
+        <thead><tr><th>${recurso === "Empleado" ? "CUIL / DNI" : "Identificador"}</th><th>Descripción en el archivo</th><th>Proyecto</th><th>${tipo === "INACTIVO" ? "Registro en SMG" : "Sugerencias"}</th><th></th></tr></thead>
+        <tbody>${grupos[k].map((i) => filaInc(i)).join("")}</tbody></table></div></section>`;
+  }).join("") : `<div class="card empty-state"><svg class="i"><use href="#i-check"/></svg><b>Sin inconsistencias</b>Todo lo importado está conciliado con el sistema.</div>`;
+  $("#vinculos").innerHTML = D.vinculos.length ? D.vinculos.map((v) => `<tr>
+      <td>${v.recurso === "Empleado" ? "Persona" : "Vehículo"}</td><td class="mono">${h(v.identificador || v.ident_clave)}</td><td>${h(v.descripcion || "")}</td>
+      <td>${v.accion === "IGNORADO" ? `<span class="chip chip-muted">Ignorado</span>` : `Asignado a <b class="mono">${h(v.destino)}</b>`}${v.cuil_anterior !== null && v.cuil_anterior !== undefined ? `<br><span class="muted">CUIL corregido (antes: ${h(v.cuil_anterior || "vacío")})</span>` : ""}${v.nota ? `<br><span class="muted">${h(v.nota)}</span>` : ""}</td>
+      <td class="muted">${h(v.creado_por || "—")}<br>${h(v.created_at)}</td>
+      <td><button type="button" class="btn btn-sm" data-desvincular="${v.id}">Deshacer</button></td></tr>`).join("")
+    : `<tr><td colspan="6" class="empty">Ninguna todavía.</td></tr>`;
+}
+function filaInc(i) {
+  const idx = D.inconsistencias.indexOf(i);
+  const cands = i.tipo === "INACTIVO"
+    ? `<span class="mono">${h(i.destino || "")}</span> ${h(i.nombre_sistema || "")}`
+    : i.candidatos.length ? `<div class="sc-cands">${i.candidatos.map((c) => {
+        const dest = c.legajo || c.codigo;
+        const txt = c.legajo ? `${c.legajo} · ${c.nombre}` : `${c.codigo} · ${[c.marca, c.modelo, c.dominio].filter(Boolean).join(" ")}`;
+        return `<button type="button" class="btn btn-sm" data-inc="${idx}" data-asignar-a="${h(dest)}" title="CUIL ${h(c.cuil || "")} · ${h(c.activo || "")}">Asignar a ${h(txt)}</button>`;
+      }).join("")}</div>` : `<span class="muted">—</span>`;
+  const ident = i.es_dni ? `${h(i.identificador)}<br><span class="muted">DNI</span>`
+    : `${h(i.identificador)}${i.recurso === "Empleado" && i.cuil_valido === false ? `<br><span class="sc-falta">CUIL inválido: reclamar al cliente</span>` : ""}`;
+  return `<tr><td class="mono">${ident}</td><td>${h(i.descripcion)}</td><td>${h(i.proyectos.join(", "))}</td><td>${cands}</td>
+    <td><div class="sc-row-acc">
+      <button type="button" class="btn btn-sm" data-inc="${idx}" data-act="asignar">Asignar…</button>
+      ${i.tipo === "NO_ENCONTRADO" ? `<button type="button" class="btn btn-sm" data-inc="${idx}" data-act="alta">Dar de alta</button>` : ""}
+      <button type="button" class="btn btn-sm btn-ghost" data-inc="${idx}" data-act="ignorar">${i.tipo === "INACTIVO" ? "Marcar como revisado" : "Ignorar"}</button>
+    </div></td></tr>`;
+}
+
+async function vincular(inc, accion, destino, extra = {}) {
+  await pedirJson(`${API}/vinculos`, { method: "POST", body: JSON.stringify({
+    recurso: inc.recurso, identificador: inc.identificador, descripcion: inc.descripcion, accion, destino, ...extra }) });
+}
+
+async function cargarSistema(recurso) {
+  if (recurso === "Empleado" && !personalSistema) personalSistema = await pedirJson("/personal");
+  if (recurso === "Vehiculo" && !vehiculosSistema) vehiculosSistema = await pedirJson("/vehiculos?incluir_inactivos=true");
+  return recurso === "Empleado" ? personalSistema : vehiculosSistema;
+}
+
+let resolver = null;   // { inc, modo, destino }
+async function abrirAsignar(inc, destinoInicial = null) {
+  const lista = await cargarSistema(inc.recurso);
+  resolver = { inc, modo: "asignar", destino: destinoInicial };
+  const persona = inc.recurso === "Empleado";
+  const sinCuil = !inc.cuil_valido ? (inc.es_dni ? "el archivo trae un DNI, no un CUIL" : "el CUIL del archivo no es válido") : "";
+  $("#res-title").textContent = persona ? "Asignar a un legajo" : "Asignar a un vehículo";
+  $("#res-body").innerHTML = `
+    <p class="help">En el archivo: <b>${h(inc.descripcion)}</b> · <span class="mono">${h(inc.identificador)}</span>${inc.es_dni ? " (DNI)" : ""}</p>
+    <label class="field">Buscar<input class="input" id="res-q" placeholder="${persona ? "Nombre, legajo o CUIL" : "Código, dominio, marca o modelo"}" autocomplete="off"></label>
+    <div class="sc-lista-busq" id="res-lista" role="listbox"></div>
+    ${persona ? `<label class="check" style="display:flex;gap:8px;align-items:flex-start;font-size:12px">
+      <input type="checkbox" id="res-cuil" ${sinCuil ? "disabled" : ""}>
+      <span>Reemplazar el CUIL del legajo por el del archivo (${h(inc.identificador)})${sinCuil ? ` — no disponible: ${sinCuil}` : ""}.
+      <span class="muted">Usalo solo si el error está en el sistema. Si el error está en el sistema del cliente, dejalo sin tildar y reclamalo.</span></span></label>` : ""}
+    <label class="field">Nota (opcional)<input class="input" id="res-nota" maxlength="300"></label>`;
+  const pintarBusq = () => {
+    const q = fold($("#res-q").value.trim());
+    const items = lista.filter((x) => !q || fold(persona ? `${x.legajo} ${x.nombre} ${x.cuil}` : `${x.codigo} ${x.dominio} ${x.marca} ${x.modelo} ${x.chasis} ${x.motor}`).includes(q)).slice(0, 60);
+    $("#res-lista").innerHTML = items.map((x) => {
+      const id = persona ? x.legajo : x.codigo;
+      const txt = persona ? `<span class="mono">${h(x.legajo)}</span><span>${h(x.nombre)}</span><span class="muted mono">${h(x.cuil || "sin CUIL")} · ${h(x.activo || "")}</span>`
+                          : `<span class="mono">${h(x.codigo)}</span><span>${h([x.marca, x.modelo].filter(Boolean).join(" "))}</span><span class="muted mono">${h(x.dominio || "")} · ${fold(x.activo) === "NO" ? "inactivo" : "activo"}</span>`;
+      return `<button type="button" role="option" data-dest="${h(id)}" aria-pressed="${String(id) === String(resolver.destino)}">${txt}</button>`;
+    }).join("") || `<p class="help" style="padding:var(--s3)">Sin coincidencias.</p>`;
+  };
+  $("#res-q").addEventListener("input", pintarBusq);
+  $("#res-lista").addEventListener("click", (e) => { const b = e.target.closest("[data-dest]"); if (!b) return; resolver.destino = b.dataset.dest; pintarBusq(); });
+  if (destinoInicial) $("#res-q").value = destinoInicial;
+  pintarBusq();
+  $("#res-ok").textContent = "Asignar";
+  $("#modal-resolver").hidden = false;
+  $("#res-q").focus();
+}
+
+function abrirAlta(inc) {
+  resolver = { inc, modo: "alta" };
+  const persona = inc.recurso === "Empleado";
+  const nombre = inc.descripcion.replace(",", " ").replace(/\s+/g, " ").trim().toUpperCase();
+  const partes = inc.descripcion.replace(/^[\s-]+/, "").split(" - ").map((t) => t.trim()).filter((t) => t && t !== "-");
+  $("#res-title").textContent = persona ? "Dar de alta en Personal" : "Dar de alta un vehículo";
+  $("#res-body").innerHTML = persona ? `
+    <p class="help">Se crea el empleado activo. Las funciones y el resto de los datos se completan después en Personal.</p>
+    <div class="grid2">
+      <label class="field"><span class="req">Legajo</span><input class="input mono" id="alta-legajo" required></label>
+      ${inc.es_dni
+        ? `<label class="field">CUIL<input class="input mono" id="alta-cuil" placeholder="20-${h(inc.identificador)}-?"></label>
+           <p class="help" style="grid-column:1/-1">El archivo trae solo el DNI (${h(inc.identificador)}). Completá el CUIL si lo tenés: no se arma a partir del DNI.</p>`
+        : `<label class="field">CUIL<input class="input mono" id="alta-cuil" value="${h(inc.identificador)}" readonly></label>`}
+      <label class="field span2" style="grid-column:1/-1"><span class="req">Apellido y nombre</span><input class="input" id="alta-nombre" value="${h(nombre)}"></label>
+    </div>
+    ${inc.es_dni ? `<p class="help">MINEXUS escribe «nombres apellido»: revisá el orden.</p>` : ""}` : `
+    <p class="help">Se crea el vehículo activo. El tipo de equipo y el resto de los datos se completan después en Vehículos.</p>
+    <div class="grid2">
+      <label class="field"><span class="req">Código interno</span><input class="input mono" id="alta-codigo" required placeholder="Ej.: C-25"></label>
+      <label class="field">Dominio / identificador<input class="input mono" id="alta-dominio" value="${h(inc.identificador.toUpperCase())}"></label>
+      <label class="field">Marca<input class="input" id="alta-marca" value="${h(partes[0] || "")}"></label>
+      <label class="field">Modelo<input class="input" id="alta-modelo" value="${h(partes.slice(1).join(" ") || "")}"></label>
+    </div>`;
+  $("#res-ok").textContent = "Dar de alta";
+  $("#modal-resolver").hidden = false;
+  (persona ? $("#alta-legajo") : $("#alta-codigo")).focus();
+}
+
+async function guardarResolver() {
+  const { inc, modo } = resolver;
+  $("#res-ok").disabled = true;
+  try {
+    if (modo === "asignar") {
+      if (!resolver.destino) throw new Error("Elegí a quién corresponde.");
+      await vincular(inc, "ASIGNADO", resolver.destino, { corregir_cuil: !!($("#res-cuil") && $("#res-cuil").checked), nota: $("#res-nota").value.trim() });
+      toast(`Asignado a ${resolver.destino}.`);
+    } else if (inc.recurso === "Empleado") {
+      const legajo = $("#alta-legajo").value.trim(), nombre = $("#alta-nombre").value.trim();
+      if (!legajo || !nombre) throw new Error("Completá legajo y nombre.");
+      const cuil = $("#alta-cuil").value.trim() || null;
+      // /personal responde 200 con {error} si el legajo ya existe: sin este control se asignaría al legajo existente.
+      const r = await pedirJson("/personal", { method: "POST", body: JSON.stringify({ legajo, nombre, cuil, activo: "ACTIVO" }) });
+      if (r && r.error) throw new Error(r.error);
+      await vincular(inc, "ASIGNADO", legajo, { nota: "Alta desde control documental" });
+      personalSistema = null;
+      toast(`Legajo ${legajo} creado.`);
+    } else {
+      const codigo = $("#alta-codigo").value.trim();
+      if (!codigo) throw new Error("Completá el código interno.");
+      const r = await pedirJson("/vehiculos", { method: "POST", body: JSON.stringify({ codigo, dominio: $("#alta-dominio").value.trim(),
+        marca: $("#alta-marca").value.trim(), modelo: $("#alta-modelo").value.trim(), activo: "SI", operativo: "SI" }) });
+      if (r && r.error) throw new Error(r.error);
+      await vincular(inc, "ASIGNADO", codigo, { nota: "Alta desde control documental" });
+      vehiculosSistema = null;
+      toast(`Vehículo ${codigo} creado.`);
+    }
+    cerrarModal();
+    await cargar();
+  } catch (e) { toast(e.message, "error"); }
+  finally { $("#res-ok").disabled = false; }
+}
+
+// ------------------------------------------------------------------ Configuración
+function pintarConfig() {
+  $("#importaciones").innerHTML = D.importaciones.length ? D.importaciones.map((i) => {
+    const bloqueada = i.aplicada_at || i.con_cambios;
+    return `<tr><td class="num">${h(i.created_at)}<br><span class="muted">${h(i.importado_por || "—")}</span></td>
+      <td>${h(i.archivo || "—")}</td>
+      <td>${h(i.sistema)} · ${h(ALCANCE[i.alcance] || i.alcance)}${i.periodo ? `<br><span class="muted">${h(i.periodo)}</span>` : ""}</td>
+      <td>${h(i.origen || "—")}</td>
+      <td><select class="select" data-imp-proyecto="${i.id}" style="width:auto" ${bloqueada ? `disabled title="Ya se aplicó: deshacé la aplicación para cambiarla"` : ""}>${opcionesProyecto(i.proyecto_id)}</select>
+        ${bloqueada ? `<br><span class="muted">Aplicada</span>` : ""}</td></tr>`;
+  }).join("") : `<tr><td colspan="5" class="empty">Sin importaciones.</td></tr>`;
+  const conDocs = D.proyectos.filter((p) => p.documentos.length);
+  $("#config").innerHTML = conDocs.length ? conDocs.map((p) => {
+    const docs = (rec) => p.documentos.filter((d) => d.recurso === rec);
+    const tabla = (rec, titulo) => docs(rec).length ? `
+      <h3 class="card-title" style="font-size:13px;margin-top:var(--s3)">${titulo}</h3>
+      <div class="table-wrap" style="max-height:none;min-height:0"><table class="tbl"><thead><tr><th>Documento</th><th class="right">Lo tienen</th><th class="right">Sin fecha</th><th>Criterio</th></tr></thead><tbody>
+      ${docs(rec).map((d) => `<tr><td>${h(d.tipo)}</td><td class="right num">${d.recursos || 0}</td><td class="right num">${d.faltan ? `<span class="sc-falta">${d.faltan}</span>` : 0}</td>
+        <td><div class="seg" role="group" aria-label="Criterio de ${h(d.tipo)}">${CRITERIOS.map(([v, t]) => `<button type="button" data-doc="${d.id}" data-criterio="${v}" aria-pressed="${d.criterio === v}">${t}</button>`).join("")}</div></td></tr>`).join("")}
+      </tbody></table></div>` : "";
+    return `<article class="card"><div class="card-head"><div><h2 class="card-title">Documentos de ${h(p.nombre)}</h2>
+        ${p.estado_imp ? `<p class="help">Del Estado de Situación ${h(origenTxt(p.estado_imp))}.</p>` : ""}</div></div>
+      <div class="card-body">${tabla("Empleado", "Documentos del personal")}${tabla("Vehiculo", "Documentos de vehículos")}</div></article>`;
+  }).join("") : `<div class="card empty-state"><b>Sin documentos para configurar</b>Aparecen al importar un Estado de Situación de SICOP.</div>`;
+}
+
+// ------------------------------------------------------------------ Aplicar / deshacer
+let planActual = null;
+async function abrirAplicar(proyectoId) {
+  try { planActual = await pedirJson(`${API}/proyectos/${proyectoId}/aplicar`); }
+  catch (e) { toast(e.message, "error"); return; }
+  const p = planActual, o = p.omitidos;
+  const per = p.cambios.filter((c) => c.recurso === "Empleado"), veh = p.cambios.filter((c) => c.recurso === "Vehiculo");
+  const fila = (c) => `<tr><td class="mono">${h(c.destino)}</td><td>${h(c.nombre)}</td>
+    <td class="num">${c.recurso === "Empleado" ? fmtF(c.anterior) : h(c.anterior || "—")}</td>
+    <td class="num"><b>${c.recurso === "Empleado" ? (c.nuevo ? fmtF(c.nuevo) : "Se quita") : h(c.nuevo)}</b></td>
+    <td>${chipEstado(c.estado)}${c.motivo ? `<br><span class="muted">${h(c.motivo)}</span>` : ""}</td></tr>`;
+  const tabla = (lista, titulo, col) => lista.length ? `<h3 class="card-title" style="font-size:13px">${titulo} (${lista.length})</h3>
+    <div class="table-wrap" style="max-height:320px;min-height:0"><table class="tbl"><thead><tr><th>${col}</th><th>Nombre</th><th>Antes</th><th>Después</th><th>Estado y motivo</th></tr></thead>
+    <tbody>${lista.map(fila).join("")}</tbody></table></div>` : "";
+  $("#ap-title").textContent = `Aplicar en ${p.proyecto}`;
+  $("#ap-body").innerHTML = `
+    <p class="help">Se escribe en el proyecto <b>${h(p.proyecto)}</b> el vencimiento del personal y la habilitación SI / NO de los vehículos, que es lo que revisa Logística al asignar recursos. Solo registros activos y conciliados.
+      ${p.usa_estado ? "El Estado de Situación (SICOP) fija la habilitación calculada." : ""}
+      ${p.usa_proximos ? "Los Próximos vencimientos (MINEXUS) solo acortan: adelantan la fecha al vencimiento informado y ponen NO a los vehículos con un vencimiento ya pasado." : ""}
+      Cada cambio guarda el valor anterior para poder deshacerlo.</p>
+    ${p.proximos_omitido ? `<div class="callout warn">No se usan los Próximos vencimientos: ${h(p.proximos_omitido)}</div>` : ""}
+    <div class="sc-meta"><span><b>${p.cambios.length}</b> cambios</span><span><b>${o.sin_cambio}</b> sin cambio</span>
+      <span><b>${o.inconsistencia}</b> no se tocan por inconsistencias</span><span><b>${o.ignorado}</b> ignorados</span></div>
+    ${p.columna ? "" : `<div class="callout warn">Los vehículos no tienen columna de habilitación para este proyecto: solo se aplica el personal.</div>`}
+    ${p.cambios.length ? tabla(per, "Personal", "Legajo") + tabla(veh, "Vehículos", "Código") : `<div class="empty-state"><svg class="i"><use href="#i-check"/></svg><b>Nada para cambiar</b>El sistema ya coincide con la última importación.</div>`}`;
+  $("#ap-ok").hidden = !p.cambios.length;
+  $("#ap-ok").textContent = `Aplicar ${p.cambios.length} cambios`;
+  $("#modal-aplicar").hidden = false;
+}
+async function confirmarAplicar() {
+  $("#ap-ok").disabled = true;
+  try {
+    const r = await pedirJson(`${API}/proyectos/${planActual.proyecto_id}/aplicar`, { method: "POST", body: JSON.stringify({ esperados: planActual.cambios.length }) });
+    toast(`${r.aplicados} cambios aplicados.`);
+    cerrarModal();
+    await cargar();
+  } catch (e) { toast(e.message, "error"); }
+  finally { $("#ap-ok").disabled = false; }
+}
+async function deshacer(proyectoId) {
+  const p = D.proyectos.find((x) => x.id === proyectoId);
+  if (!(await confirmar("Deshacer la última aplicación", `Se restituyen los ${p.ultima_aplicacion.cambios} valores anteriores en ${p.nombre} (aplicado ${p.ultima_aplicacion.aplicado_at}). Los que alguien cambió a mano después no se tocan.`, { ok: "Deshacer", peligro: true }))) return;
+  try {
+    const r = await pedirJson(`${API}/proyectos/${proyectoId}/deshacer`, { method: "POST" });
+    toast(`${r.revertidos} valores restituidos.${r.conflictos.length ? ` No se tocaron ${r.conflictos.length} porque cambiaron después: ${r.conflictos.join(", ")}.` : ""}`, r.conflictos.length ? "error" : "ok");
+    await cargar();
+  } catch (e) { toast(e.message, "error"); }
+}
+
+// ------------------------------------------------------------------ Importar (1: revisar y elegir proyecto, 2: importar)
+let pendientes = [];          // archivos elegidos, en el mismo orden que la revisión
+async function enviarArchivos(url, extra) {
+  const fd = new FormData();
+  pendientes.forEach((f) => fd.append("archivos", f));
+  (extra || []).forEach(([k, v]) => fd.append(k, v));
+  const res = await fetch(url, { method: "POST", body: fd, credentials: "same-origin" });
+  const datos = await res.json().catch(() => null);
+  if (!res.ok) throw new Error((datos && datos.detail) || `Error ${res.status}`);
+  return datos;
+}
+async function revisarArchivos(files) {
+  if (!files.length) return;
+  pendientes = [...files];
+  $("#btn-importar").disabled = true;
+  try {
+    const revision = await enviarArchivos(`${API}/importar/revisar`);
+    $("#imp-title").textContent = revision.length > 1 ? `Importar ${revision.length} archivos` : "Importar archivo";
+    $("#imp-body").innerHTML = revision.map((r, i) => `<tr>
+      <td>${h(r.archivo)}${r.ya_importado ? `<br><span class="sc-aviso">Ya importado en ${h(r.ya_importado.proyecto)} (${h(r.ya_importado.created_at)})</span>` : ""}</td>
+      <td>${h(r.sistema)} · ${h(ALCANCE[r.alcance])}<br><span class="muted">${h(r.origen || "Sin empresa en el archivo")}</span></td>
+      <td>${r.personas} personas, ${r.vehiculos} vehículos${r.proveedor ? `, ${r.proveedor} de proveedores` : ""}
+        <br><span class="muted">${r.alcance === "PROXIMOS" ? `Período ${h(r.periodo || "—")}` : `Actualizado ${h(r.actualizado || "—")}`}</span></td>
+      <td><select class="select" data-imp-i="${i}" aria-label="Proyecto de ${h(r.archivo)}">${opcionesProyecto(r.proyecto_id, "— Elegí el proyecto —")}</select>
+        ${r.proyecto_id ? "" : `<br><span class="sc-aviso">El archivo no indica el proyecto</span>`}</td></tr>`).join("");
+    actualizarBotonImportar();
+    $("#modal-importar").hidden = false;
+  } catch (e) { toast(e.message, "error"); }
+  finally { $("#btn-importar").disabled = false; $("#archivo").value = ""; }
+}
+function actualizarBotonImportar() {
+  const sel = $$("#imp-body [data-imp-i]");
+  $("#imp-ok").disabled = !sel.length || sel.some((s) => !s.value);
+}
+async function confirmarImportar() {
+  const proyectos = $$("#imp-body [data-imp-i]").map((s) => s.value);
+  if (proyectos.some((v) => !v)) { toast("Elegí el proyecto de cada archivo.", "error"); return; }
+  $("#imp-ok").disabled = true;
+  try {
+    const datos = await enviarArchivos(`${API}/importar`, proyectos.map((v) => ["proyectos", v]));
+    toast(datos.map((r) => r.repetido ? `${r.proyecto}: sin cambios respecto de la última importación`
+      : `${r.proyecto}: ${r.filas} filas${r.documentos_nuevos ? `, ${r.documentos_nuevos} documentos nuevos (revisá Configuración)` : ""}`).join(" · "));
+    cerrarModal();
+    pendientes = [];
+    await cargar();
+  } catch (e) { toast(e.message, "error"); }
+  finally { actualizarBotonImportar(); }
+}
+
+function cerrarModal() { $$(".modal").forEach((m) => { m.hidden = true; }); }
+
+// ------------------------------------------------------------------ eventos
+$(".sc-tabs").addEventListener("click", (e) => { const b = e.target.closest("[data-tab]"); if (!b) return; tab = b.dataset.tab; pintar(); });
+$("#btn-recargar").addEventListener("click", cargar);
+$("#btn-importar").addEventListener("click", () => $("#archivo").click());
+$("#archivo").addEventListener("change", (e) => revisarArchivos(e.target.files));
+$("#imp-body").addEventListener("change", actualizarBotonImportar);
+$("#imp-ok").addEventListener("click", confirmarImportar);
+["#buscar", "#f-proyecto", "#f-estado"].forEach((s) => $(s).addEventListener(s === "#buscar" ? "input" : "change", pintarLista));
+["#v-buscar", "#v-proyecto", "#v-recurso", "#v-estado", "#v-cargado"].forEach((s) => $(s).addEventListener(s === "#v-buscar" ? "input" : "change", pintarVencimientos));
+$("#v-kpis").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-v-rec]"); if (!b) return;
+  $("#v-recurso").value = $("#v-recurso").value === b.dataset.vRec ? "" : b.dataset.vRec; $("#v-cargado").value = "SI"; pintarVencimientos();
+});
+$("#v-matriz").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-v-ir]"); if (!b) return;
+  $("#v-proyecto").value = b.dataset.proyecto; $("#v-recurso").value = b.dataset.vIr; $("#v-cargado").value = b.dataset.cargado;
+  $("#v-estado").value = ""; $("#v-buscar").value = ""; pintarVencimientos();
+  $("#v-body").closest(".card").scrollIntoView({ behavior: "smooth", block: "start" });
+});
+$("#buscar-inc").addEventListener("input", pintarInconsistencias);
+$("#f-inc-recurso").addEventListener("click", (e) => { const b = e.target.closest("[data-v]"); if (!b) return; incRecurso = b.dataset.v; pintarInconsistencias(); });
+$("#tabla-body").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-i]"); if (tr) abrirDetalle($("#tabla-body")._filas[+tr.dataset.i]); });
+$("#tabla-body").addEventListener("keydown", (e) => { if (e.key === "Enter") { const tr = e.target.closest("tr[data-i]"); if (tr) abrirDetalle($("#tabla-body")._filas[+tr.dataset.i]); } });
+$("#proyectos").addEventListener("click", (e) => {
+  const ir = e.target.closest("[data-ir]");
+  if (ir && ir.dataset.ir === "INC-PROX") { tab = "inconsistencias"; incRecurso = ""; $("#buscar-inc").value = ""; pintar(); return; }
+  if (ir) { tab = ir.dataset.ir; $("#f-proyecto").value = ir.dataset.proyecto; $("#f-estado").value = ir.dataset.estado; $("#buscar").value = ""; pintar(); return; }
+  const irv = e.target.closest("[data-ir-venc]");
+  if (irv) {
+    tab = "vencimientos"; $("#v-proyecto").value = irv.dataset.proyecto; $("#v-buscar").value = "";
+    const alerta = irv.dataset.irVenc === "ALERTA";
+    $("#v-recurso").value = alerta ? "" : irv.dataset.irVenc; $("#v-estado").value = alerta ? "ALERTA" : ""; $("#v-cargado").value = "";
+    pintar(); return;
+  }
+  const ap = e.target.closest("[data-aplicar]"); if (ap) { abrirAplicar(+ap.dataset.aplicar); return; }
+  const de = e.target.closest("[data-deshacer]"); if (de) deshacer(+de.dataset.deshacer);
+});
+$("#inconsistencias").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-inc]"); if (!b) return;
+  const inc = D.inconsistencias[+b.dataset.inc];
+  try {
+    if (b.dataset.asignarA) await abrirAsignar(inc, b.dataset.asignarA);
+    else if (b.dataset.act === "asignar") await abrirAsignar(inc);
+    else if (b.dataset.act === "alta") abrirAlta(inc);
+    else if (b.dataset.act === "ignorar") {
+      const revisado = inc.tipo === "INACTIVO";
+      if (!(await confirmar(revisado ? "Marcar como revisado" : "Ignorar", `${inc.descripcion} (${inc.identificador}) deja de figurar como inconsistencia y no se le escribe habilitación. Se puede deshacer desde «Resueltas a mano».`, { ok: revisado ? "Marcar" : "Ignorar" }))) return;
+      await vincular(inc, "IGNORADO", null, { nota: revisado ? "De baja en SMG; pedir baja en el sistema del cliente" : "" });
+      toast("Listo."); await cargar();
+    }
+  } catch (err) { toast(err.message, "error"); }
+});
+$("#vinculos").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-desvincular]"); if (!b) return;
+  try { const r = await pedirJson(`${API}/vinculos/${b.dataset.desvincular}`, { method: "DELETE" });
+        toast(r.cuil_restituido ? "Deshecho. Se restituyó el CUIL anterior del legajo." : "Deshecho."); await cargar(); }
+  catch (err) { toast(err.message, "error"); }
+});
+$("#config").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-criterio]"); if (!b || b.getAttribute("aria-pressed") === "true") return;
+  try { await pedirJson(`${API}/documentos/${b.dataset.doc}`, { method: "PUT", body: JSON.stringify({ criterio: b.dataset.criterio }) }); await cargar(); }
+  catch (err) { toast(err.message, "error"); }
+});
+$("#importaciones").addEventListener("change", async (e) => {
+  const s = e.target.closest("[data-imp-proyecto]"); if (!s) return;
+  try { await pedirJson(`${API}/importaciones/${s.dataset.impProyecto}`, { method: "PUT", body: JSON.stringify({ proyecto_id: s.value }) }); toast("Proyecto cambiado."); }
+  catch (err) { toast(err.message, "error"); }
+  await cargar();
+});
+$("#res-ok").addEventListener("click", guardarResolver);
+$("#ap-ok").addEventListener("click", confirmarAplicar);
+$$("[data-cerrar-modal]").forEach((b) => b.addEventListener("click", cerrarModal));
+$$("[data-cerrar-drawer]").forEach((b) => b.addEventListener("click", cerrarDrawer));
+$("#scrim").addEventListener("click", cerrarDrawer);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { cerrarModal(); cerrarDrawer(); } });
+
+cargar();
+})();
+</script>
+</body>
+</html>
