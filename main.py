@@ -8454,8 +8454,11 @@ def _validar_ci_operaciones(conn, valor: str, ci_actual: str = "") -> str:
     raise HTTPException(status_code=400, detail="El CI seleccionado no existe en la flota ni en el historial de partes.")
 
 
-def _validar_cliente_operaciones(conn, valor: str) -> str:
+def _validar_cliente_operaciones(conn, valor: str, actual: str | None = None) -> str:
+    """actual: al modificar un parte, su cliente de antes se acepta aunque no esté en el maestro (partes viejos o importados)."""
     ingresado = (valor or "").strip().lower()
+    if actual is not None and ingresado == actual.strip().lower():
+        return actual.strip()
     if not ingresado:
         raise HTTPException(status_code=400, detail="El Cliente es obligatorio.")
 
@@ -8472,10 +8475,12 @@ def _validar_cliente_operaciones(conn, valor: str) -> str:
     raise HTTPException(status_code=400, detail="El Cliente seleccionado no es válido.")
 
 
-def _validar_control_supervisor_operaciones(conn, valor: str) -> str:
+def _validar_control_supervisor_operaciones(conn, valor: str, actual: str | None = None) -> str:
     ingresado = (valor or "").strip()
     if not ingresado:
         return ""
+    if actual is not None and ingresado == actual.strip():
+        return ingresado
 
     existe = conn.execute(
         """
@@ -8680,7 +8685,9 @@ def listar_horas_maquinas(
         offset = (page - 1) * limit
         query = f"""
             WITH {inc_cte}
-            SELECT horas_maquinas.*, inc.* {desde_sql}
+            SELECT horas_maquinas.*, inc.*,
+                   (SELECT r.usuario || '|' || r.fecha || '|' || json_array_length(r.cambios_json) FROM partes_revisiones r
+                     WHERE r.parte_id = horas_maquinas.id AND r.deshecha_en IS NULL ORDER BY r.id DESC LIMIT 1) AS revision {desde_sql}
             ORDER BY {_hm_orden_correlativo()}
             LIMIT ? OFFSET ?
         """
@@ -8921,6 +8928,7 @@ def obtener_hora_maquina_detalle(request: Request, id_parte: int):
             raise HTTPException(status_code=404, detail="Parte diario no encontrado")
         data = dict(fila)
         data["foto"] = _foto_info(conn, fila)
+        data["revisiones"] = supervisor_obra.revisiones(conn, id_parte)
         return {"ok": True, "data": data}
 
 
@@ -9080,7 +9088,22 @@ async def crear_hora_maquina(request: Request, payload: dict = Body(...)):
 @app.put("/api/horas-maquinas/{id_parte}")
 async def actualizar_hora_maquina(request: Request, id_parte: int, payload: dict = Body(...)):
     perfil = _requiere_accion(request, "operaciones", "carga_partes_diarios", "editar")
+    with get_sqlite_connection() as conn:
+        nro_parte = _actualizar_parte_diario(conn, id_parte, payload)
+        conn.commit()
+    return {
+        "ok": True,
+        "id": id_parte,
+        "mensaje": f"Parte Diario Nº {nro_parte} actualizado exitosamente."
+    }
 
+
+def _actualizar_parte_diario(conn, id_parte: int, payload: dict) -> str:
+    """Valida y modifica un parte diario; lo usan el escritorio y la revisión del supervisor de obra.
+
+    Cliente, Supervisor SMG, CI y obra que el parte ya tenía se aceptan aunque hoy no sean válidos (partes viejos o importados).
+    No hace commit: devuelve el N.º de parte y el llamador confirma la transacción.
+    """
     ci = str(payload.get("ci") or "").strip()
     fecha_parte = str(payload.get("fecha_parte") or "").strip()
     nro_parte = str(payload.get("nro_parte") or "").strip()
@@ -9098,141 +9121,140 @@ async def actualizar_hora_maquina(request: Request, id_parte: int, payload: dict
     if not descripcion_trabajos:
         raise HTTPException(status_code=400, detail="La Descripción de Trabajos Realizados es obligatoria.")
 
-    with get_sqlite_connection() as conn:
-        anterior_ci = conn.execute("SELECT ci, obra FROM horas_maquinas WHERE id = ?", (id_parte,)).fetchone()
-        ci = _validar_ci_operaciones(conn, ci, anterior_ci["ci"] if anterior_ci else "")
-        centro_costo = _validar_centro_costo_operaciones(conn, payload.get("obra") or payload.get("proyecto"),
-                                                         (anterior_ci["obra"] or "") if anterior_ci else "")
-        cliente = _validar_cliente_operaciones(conn, payload.get("cliente"))
-        control_supervisor = _validar_control_supervisor_operaciones(conn, payload.get("control_supervisor"))
-        legajo_empleado, maquinista = _normalizar_maquinista_operaciones(
-            conn, payload.get("legajo_empleado"), maquinista
+    anterior_ci = conn.execute("SELECT * FROM horas_maquinas WHERE id = ?", (id_parte,)).fetchone()
+    ci = _validar_ci_operaciones(conn, ci, anterior_ci["ci"] if anterior_ci else "")
+    centro_costo = _validar_centro_costo_operaciones(conn, payload.get("obra") or payload.get("proyecto"),
+                                                     (anterior_ci["obra"] or "") if anterior_ci else "")
+    cliente = _validar_cliente_operaciones(conn, payload.get("cliente"), (anterior_ci["cliente"] or "") if anterior_ci else None)
+    control_supervisor = _validar_control_supervisor_operaciones(conn, payload.get("control_supervisor"),
+                                                                (anterior_ci["control_supervisor"] or "") if anterior_ci else None)
+    legajo_empleado, maquinista = _normalizar_maquinista_operaciones(
+        conn, payload.get("legajo_empleado"), maquinista
+    )
+    actual = conn.execute("SELECT id FROM horas_maquinas WHERE id = ?", (id_parte,)).fetchone()
+    if not actual:
+        raise HTTPException(status_code=404, detail="El registro a modificar no existe.")
+
+    # Validar duplicados contra otros registros
+    dup = conn.execute(
+        """
+        SELECT id FROM horas_maquinas
+        WHERE UPPER(ci) = UPPER(?) AND fecha_parte = ? AND UPPER(nro_parte) = UPPER(?) AND id != ?
+        """,
+        (ci, fecha_parte, nro_parte, id_parte),
+    ).fetchone()
+    if dup:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Ya existe otro parte registrado con el Nº {nro_parte} para el equipo {ci} en la fecha {fecha_parte}."
         )
-        actual = conn.execute("SELECT id FROM horas_maquinas WHERE id = ?", (id_parte,)).fetchone()
-        if not actual:
-            raise HTTPException(status_code=404, detail="El registro a modificar no existe.")
 
-        # Validar duplicados contra otros registros
-        dup = conn.execute(
-            """
-            SELECT id FROM horas_maquinas
-            WHERE UPPER(ci) = UPPER(?) AND fecha_parte = ? AND UPPER(nro_parte) = UPPER(?) AND id != ?
-            """,
-            (ci, fecha_parte, nro_parte, id_parte),
-        ).fetchone()
-        if dup:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Ya existe otro parte registrado con el Nº {nro_parte} para el equipo {ci} en la fecha {fecha_parte}."
-            )
+    hs_inicio = _parse_op_entero(payload.get("hs_inicio"), "El horómetro inicial")
+    hs_final = _parse_op_entero(payload.get("hs_final"), "El horómetro final")
+    total_hs = _parse_op_entero(payload.get("total_hs"), "El total de horas")
+    if hs_final >= hs_inicio and hs_final > 0:
+        total_hs = hs_final - hs_inicio
 
-        hs_inicio = _parse_op_entero(payload.get("hs_inicio"), "El horómetro inicial")
-        hs_final = _parse_op_entero(payload.get("hs_final"), "El horómetro final")
-        total_hs = _parse_op_entero(payload.get("total_hs"), "El total de horas")
-        if hs_final >= hs_inicio and hs_final > 0:
-            total_hs = hs_final - hs_inicio
+    km_inicio = _parse_op_entero(payload.get("km_inicio"), "El kilómetro inicial")
+    km_final = _parse_op_entero(payload.get("km_final"), "El kilómetro final")
+    km_total = _parse_op_entero(payload.get("km_total"), "El total de kilómetros")
+    if km_final >= km_inicio and km_final > 0:
+        km_total = km_final - km_inicio
 
-        km_inicio = _parse_op_entero(payload.get("km_inicio"), "El kilómetro inicial")
-        km_final = _parse_op_entero(payload.get("km_final"), "El kilómetro final")
-        km_total = _parse_op_entero(payload.get("km_total"), "El total de kilómetros")
-        if km_final >= km_inicio and km_final > 0:
-            km_total = km_final - km_inicio
+    hs_desplazamiento = _parse_op_num(payload.get("hs_desplazamiento"), 0.0)
+    hs_mantenimiento = _parse_op_num(payload.get("hs_mantenimiento"), 0.0)
+    hs_reparaciones = _parse_op_num(payload.get("hs_reparaciones"), 0.0)
+    hs_disposicion = _parse_op_num(payload.get("hs_disposicion"), 0.0)
 
-        hs_desplazamiento = _parse_op_num(payload.get("hs_desplazamiento"), 0.0)
-        hs_mantenimiento = _parse_op_num(payload.get("hs_mantenimiento"), 0.0)
-        hs_reparaciones = _parse_op_num(payload.get("hs_reparaciones"), 0.0)
-        hs_disposicion = _parse_op_num(payload.get("hs_disposicion"), 0.0)
+    hs_reales = round(total_hs + hs_desplazamiento + hs_mantenimiento + hs_reparaciones + hs_disposicion, 2)
+    total_hs_control = hs_reales
 
-        hs_reales = round(total_hs + hs_desplazamiento + hs_mantenimiento + hs_reparaciones + hs_disposicion, 2)
-        total_hs_control = hs_reales
+    viajes = _parse_op_num(payload.get("viajes") or payload.get("total_viajes"), 0.0)
+    gasoil = _parse_op_num(payload.get("gasoil"), 0.0)
+    aceite = _parse_op_num(payload.get("aceite"), 0.0)
+    no_programadas = str(payload.get("no_programadas") or "").strip()
 
-        viajes = _parse_op_num(payload.get("viajes") or payload.get("total_viajes"), 0.0)
-        gasoil = _parse_op_num(payload.get("gasoil"), 0.0)
-        aceite = _parse_op_num(payload.get("aceite"), 0.0)
-        no_programadas = str(payload.get("no_programadas") or "").strip()
-
-        conn.execute(
-            """
-            UPDATE horas_maquinas SET
-                ci = ?,
-                fecha_parte = ?,
-                nro_parte = ?,
-                legajo_empleado = ?,
-                maquinista = ?,
-                obra = ?,
-                proyecto = ?,
-                descripcion_trabajos = ?,
-                turno = ?,
-                acoplado = ?,
-                cliente = ?,
-                orden_compra = ?,
-                hs_inicio = ?,
-                hs_final = ?,
-                total_hs = ?,
-                km_inicio = ?,
-                km_final = ?,
-                km_total = ?,
-                viajes = ?,
-                gasoil = ?,
-                aceite = ?,
-                novedades = ?,
-                firma_parte = ?,
-                hs_desplazamiento = ?,
-                hs_mantenimiento = ?,
-                hs_reparaciones = ?,
-                hs_disposicion = ?,
-                total_hs_control = ?,
-                no_programadas = ?,
-                certificado = ?,
-                estado_sub_alquiler = ?,
-                control_supervisor = ?,
-                control = ?
-            WHERE id = ?
-            """,
-            (
-                ci,
-                fecha_parte,
-                nro_parte,
-                legajo_empleado,
-                maquinista,
-                centro_costo,
-                centro_costo,
-                descripcion_trabajos,
-                str(payload.get("turno") or "").strip(),
-                str(payload.get("acoplado") or "").strip(),
-                cliente,
-                str(payload.get("orden_compra") or "").strip(),
-                str(payload.get("hs_inicio") or hs_inicio),
-                str(payload.get("hs_final") or hs_final),
-                total_hs,
-                km_inicio,
-                km_final,
-                km_total,
-                viajes,
-                gasoil,
-                aceite,
-                str(payload.get("novedades") or "").strip(),
-                str(payload.get("firma_parte") or "").strip(),
-                hs_desplazamiento,
-                hs_mantenimiento,
-                hs_reparaciones,
-                hs_disposicion,
-                total_hs_control,
-                no_programadas,
-                str(payload.get("certificado") or "").strip() or None,
-                str(payload.get("estado_sub_alquiler") or "").strip() or None,
-                control_supervisor or None,
-                str(payload.get("control") or "").strip() or None,
-                id_parte,
-            ),
-        )
-        conn.commit()
-
-        return {
-            "ok": True,
-            "id": id_parte,
-            "mensaje": f"Parte Diario Nº {nro_parte} actualizado exitosamente."
-        }
+    conn.execute(
+        """
+        UPDATE horas_maquinas SET
+            ci = ?,
+            fecha_parte = ?,
+            nro_parte = ?,
+            legajo_empleado = ?,
+            maquinista = ?,
+            obra = ?,
+            proyecto = ?,
+            descripcion_trabajos = ?,
+            turno = ?,
+            acoplado = ?,
+            cliente = ?,
+            orden_compra = ?,
+            hs_inicio = ?,
+            hs_final = ?,
+            total_hs = ?,
+            km_inicio = ?,
+            km_final = ?,
+            km_total = ?,
+            viajes = ?,
+            gasoil = ?,
+            aceite = ?,
+            novedades = ?,
+            firma_parte = ?,
+            hs_desplazamiento = ?,
+            hs_mantenimiento = ?,
+            hs_reparaciones = ?,
+            hs_disposicion = ?,
+            total_hs_control = ?,
+            no_programadas = ?,
+            certificado = ?,
+            estado_sub_alquiler = ?,
+            control_supervisor = ?,
+            control = ?
+        WHERE id = ?
+        """,
+        (
+            ci,
+            fecha_parte,
+            nro_parte,
+            legajo_empleado,
+            maquinista,
+            centro_costo,
+            centro_costo,
+            descripcion_trabajos,
+            str(payload.get("turno") or "").strip(),
+            str(payload.get("acoplado") or "").strip(),
+            cliente,
+            str(payload.get("orden_compra") or "").strip(),
+            str(payload.get("hs_inicio") or hs_inicio),
+            str(payload.get("hs_final") or hs_final),
+            total_hs,
+            km_inicio,
+            km_final,
+            km_total,
+            viajes,
+            gasoil,
+            aceite,
+            str(payload.get("novedades") or "").strip(),
+            str(payload.get("firma_parte") or "").strip(),
+            hs_desplazamiento,
+            hs_mantenimiento,
+            hs_reparaciones,
+            hs_disposicion,
+            total_hs_control,
+            no_programadas,
+            str(payload.get("certificado") or "").strip() or None,
+            str(payload.get("estado_sub_alquiler") or "").strip() or None,
+            control_supervisor or None,
+            str(payload.get("control") or "").strip() or None,
+            id_parte,
+        ),
+    )
+    # Un parte importado con centro_costo_id sigue a la obra elegida (si no, el cambio de obra no lo movería).
+    if anterior_ci and "centro_costo_id" in anterior_ci.keys() and anterior_ci["centro_costo_id"] is not None \
+            and centro_costo != (anterior_ci["obra"] or "").strip():
+        numero = re.match(r"^\s*(\d+)\s*-", centro_costo)
+        conn.execute("UPDATE horas_maquinas SET centro_costo_id = ? WHERE id = ?", (int(numero.group(1)) if numero else None, id_parte))
+    return nro_parte
 
 
 @app.post("/operaciones/horas-maquinas/{id_parte}/controlar")
@@ -9274,6 +9296,14 @@ def controlar_hora_maquina(request: Request, id_parte: int):
             "foto": _foto_info(conn, completo),
             "mensaje": f"Parte diario Nº {parte['nro_parte'] or id_parte} controlado por {usuario}.",
         }
+
+
+@app.post("/operaciones/horas-maquinas/{id_parte}/revisiones/{revision_id}/deshacer")
+def deshacer_revision_parte(request: Request, id_parte: int, revision_id: int):
+    """Vuelve el parte a como estaba antes de la última revisión del supervisor de obra."""
+    perfil = _requiere_accion(request, "operaciones", "carga_partes_diarios", "editar")
+    usuario = str(perfil.get("usuario") or perfil.get("nombre_apellido") or "").strip()
+    return _am_ejecutar(lambda conn: supervisor_obra.deshacer_revision(conn, id_parte, revision_id, usuario, fecha_actual_iso()))
 
 
 @app.delete("/operaciones/horas-maquinas/{id_parte}")
@@ -19430,13 +19460,13 @@ def am_cert_acta_de(request: Request, seguimiento_id: int, certificado_id: int):
 SO_JS_PATH = os.path.join(BASE_DIR, "supervisor_obra.js")
 
 
-def _so_ejecutar(request: Request, operacion):
+def _so_ejecutar(request: Request, operacion, escritura=False):
     """Corre operacion(conn, ccs) con los centros de costos del usuario: el supervisor, los asignados; el administrador, todos."""
     perfil = _usuario_autenticado(request)
     if _es_supervisor_obra(perfil):
-        return _am_ejecutar(lambda conn: operacion(conn, perfil["centros_costos"]), escritura=False)
+        return _am_ejecutar(lambda conn: operacion(conn, perfil["centros_costos"]), escritura=escritura)
     _requiere_administrador(request)
-    return _am_ejecutar(lambda conn: operacion(conn, supervisor_obra.centros_activos(conn)), escritura=False)
+    return _am_ejecutar(lambda conn: operacion(conn, supervisor_obra.centros_activos(conn)), escritura=escritura)
 
 
 @app.get("/operaciones/obras", response_class=HTMLResponse)
@@ -19474,6 +19504,40 @@ def so_equipos(request: Request, cc: int = 0):
 @app.get(supervisor_obra.API + "/partes")
 def so_partes(request: Request, desde: str, hasta: str, cc: int = 0, ci: str = "", estado: str = "", q: str = "", pagina: int = Query(1, ge=1)):
     return _so_ejecutar(request, lambda conn, ccs: supervisor_obra.partes_lista(conn, ccs, desde, hasta, cc, ci, estado, q, pagina))
+
+
+@app.get(supervisor_obra.API + "/partes/opciones")
+def so_partes_opciones(request: Request):
+    """Catálogos para corregir un parte: los mismos del escritorio."""
+    def opciones(conn, ccs):
+        datos = _operaciones_metadata_datos(conn)
+        return {"equipos": [{"ci": e["ci"], "display": e["display"]} for e in datos["equipos"]], "centros_costos": datos["centros_costos"],
+                "clientes": datos["clientes"], "acoplados": datos["acoplados"], "turnos": datos["turnos"],
+                "no_programadas": datos["no_programadas_opciones"], "firmas": datos["firmas_supervisores"],
+                "operadores": [{"legajo": str(m["legajo"] or "").strip(), "nombre": str(m["nombre"] or "").strip()} for m in datos["maquinistas"]]}
+    return _so_ejecutar(request, opciones)
+
+
+@app.get(supervisor_obra.API + "/partes/{parte_id}")
+def so_parte(request: Request, parte_id: int):
+    return _so_ejecutar(request, lambda conn, ccs: supervisor_obra.parte_detalle(conn, ccs, parte_id))
+
+
+@app.put(supervisor_obra.API + "/partes/{parte_id}")
+def so_revisar_parte(request: Request, parte_id: int, payload: dict = Body(...)):
+    """El supervisor corrige un parte sin controlar de sus obras. Se aplica y queda registrado para que Administración lo valide."""
+    perfil = _usuario_autenticado(request)
+    usuario = str(perfil.get("usuario") or perfil.get("nombre_apellido") or "").strip()
+
+    def revisar(conn, ccs):
+        actual = supervisor_obra.parte_para_revisar(conn, ccs, parte_id)
+        nro = _actualizar_parte_diario(conn, parte_id, supervisor_obra.datos_revision(conn, actual, payload))
+        nuevo = dict(conn.execute("SELECT * FROM horas_maquinas WHERE id = ?", (parte_id,)).fetchone())
+        cambios = supervisor_obra.registrar_revision(conn, parte_id, usuario, fecha_actual_iso(), actual, nuevo)
+        return {"ok": True, "cambios": cambios,
+                "mensaje": f"Parte N.º {nro}: {len(cambios)} {'cambio guardado' if len(cambios) == 1 else 'cambios guardados'} para validar."
+                           if cambios else f"Parte N.º {nro} marcado como revisado, sin cambios."}
+    return _so_ejecutar(request, revisar, escritura=True)
 
 
 @app.get(supervisor_obra.API + "/partes/{parte_id}/foto")

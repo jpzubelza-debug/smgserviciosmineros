@@ -1892,6 +1892,13 @@
     const dif = Math.round((hmNum(actual) - hmNum(esperado)) * 10) / 10;
     return `Esperado ${hmN(esperado)} (cierre del parte N.º ${r.inc_prev_nro || 's/n'} del ${SMG.fmtDia(r.inc_prev_fecha)}). Diferencia: ${dif > 0 ? '+' : ''}${hmN(dif)}`;
   };
+  // Revisado por el supervisor de obra y todavía sin controlar: «usuario|fecha|cantidad de cambios» (ver detalle para validar).
+  const hmRevision = (r) => {
+    if (!r.revision || String(r.control || '').trim()) return '';
+    const [quien, cuando, n] = String(r.revision).split('|');
+    const txt = `Revisado por ${quien} el ${SMG.fmtDia(cuando.slice(0, 10))}: ${Number(n) ? `${n} ${Number(n) === 1 ? 'cambio' : 'cambios'}` : 'sin cambios'}. Ver el detalle para validarlo.`;
+    return `<span title="${escHtml(txt)}" aria-label="${escHtml(txt)}">${SMG.icon('pencil')}</span>`;
+  };
   // Las 4 acciones visibles; usan las mismas funciones que el menú ⋯ (controlar, ver, editar, eliminar).
   const hmAcciones = (r) => {
     const ctrl = String(r.control || '').trim();
@@ -1908,7 +1915,7 @@
   // Acciones primero y fija a la izquierda (sticky-col) para que siga visible al desplazar la tabla.
   const HM_COLS = [
     { t: 'Acciones', w: 150, c: 'center sticky-col', v: hmAcciones },
-    { t: '#', w: 64, c: 'pd-n', v: (r, i) => `${hmInconsistente(r) ? `<span title="Parte con inconsistencias de horómetro o kilometraje">${SMG.icon('alert')}</span>` : ''}${(state.paginaActual - 1) * state.limite + i + 1}` },
+    { t: '#', w: 64, c: 'pd-n', v: (r, i) => `${hmInconsistente(r) ? `<span title="Parte con inconsistencias de horómetro o kilometraje">${SMG.icon('alert')}</span>` : ''}${hmRevision(r)}${(state.paginaActual - 1) * state.limite + i + 1}` },
     { t: 'CI', w: 80, c: 'pd-ci', v: (r) => hmTxt(r.ci) },
     { t: 'Fecha parte', w: 112, v: (r) => hmTxt(SMG.fmtDia(r.fecha_parte)) },
     { t: 'N.º parte', w: 90, c: 'mono', v: (r) => hmTxt(r.nro_parte) },
@@ -2315,11 +2322,22 @@
       const kv = (pares) => `<dl class="kv">${pares.map(([k, v, cls = '']) => `<div><dt>${k}</dt><dd class="${cls}">${v ?? ''}</dd></div>`).join('')}</dl>`;
       const sec = (titulo, html) => `<section class="stack" style="gap: 12px"><h3 class="card-title">${titulo}</h3>${html}</section>`;
       const controlado = String(d.control || '').trim();
+      const revs = d.revisiones || [];
+      const vigente = revs.find((r) => !r.deshecha_en);
 
       document.getElementById('modal-detalle-title').innerHTML = `Parte N.º ${t(d.nro_parte || d.id)} ${controlado
-        ? `<span class="chip chip-ok" title="Controlado por ${t(d.control)}">Controlado</span>` : '<span class="chip chip-warn">Pendiente</span>'}`;
+        ? `<span class="chip chip-ok" title="Controlado por ${t(d.control)}">Controlado</span>`
+        : vigente ? `<span class="chip chip-accent" title="Revisado por ${t(vigente.usuario)}">Revisado por el supervisor</span>` : '<span class="chip chip-warn">Pendiente</span>'}`;
       document.getElementById('modal-detalle-sub').textContent = `Equipo ${d.ci || '—'} · ${SMG.fmtDia(d.fecha_parte) || 'sin fecha'}`;
+      // Revisión del supervisor de obra: lo que corrigió (antes → después). Se valida al controlar; la última se puede deshacer.
+      const valRev = (v) => (v == null || v === '' ? '<span class="muted">vacío</span>' : t(typeof v === 'number' ? formatNum(v, Number.isInteger(v) ? 0 : 2) : v));
+      const bloqueRevisiones = !revs.length ? '' : sec('Revisión del supervisor de obra', `<ul class="stack" style="gap: 10px; list-style: none; margin: 0; padding: 0">
+        ${revs.map((r) => `<li class="${r.deshecha_en ? 'muted' : ''}"><b>${t(r.usuario)}</b> <span class="muted">${t(SMG.fmtDia(r.fecha.slice(0, 10)))} ${t(r.fecha.slice(11, 16))}</span>
+          ${r.deshecha_en ? `<span class="chip chip-muted">Deshecha por ${t(r.deshecha_por)}</span>` : ''}
+          ${r === vigente && !controlado && opPuede('carga_partes_diarios', 'editar') ? `<button type="button" class="btn btn-sm" data-deshacer="${r.id}">${SMG.icon('history')}Deshacer</button>` : ''}
+          <div>${r.cambios.length ? r.cambios.map((c) => `${t(c.etiqueta)}: ${valRev(c.antes)} → <b>${valRev(c.despues)}</b>`).join('<br>') : '<span class="muted">Revisado sin cambios.</span>'}</div></li>`).join('')}</ul>`);
       document.getElementById('modal-detalle-content').innerHTML = [
+        bloqueRevisiones,
         sec('Datos generales', kv([
           ['Equipo (CI)', t(d.ci), 'mono'], ['Fecha del parte', t(SMG.fmtDia(d.fecha_parte))], ['N.º de parte', t(d.nro_parte), 'mono'],
           ['Legajo', t(d.legajo_empleado)], ['Maquinista', t(d.maquinista)], ['Obra', t(d.obra)],
@@ -2354,6 +2372,16 @@
         cerrarModalDetalle();
         await controlarParte(d.id, d.nro_parte || d.id);
         if (window.opdTrasCambio) window.opdTrasCambio();
+      };
+      const btnDeshacer = document.querySelector('#modal-detalle-content [data-deshacer]');
+      if (btnDeshacer) btnDeshacer.onclick = async () => {
+        if (!await SMG.confirmar('Deshacer la revisión', `El parte vuelve a como estaba antes de la revisión de ${vigente.usuario}.`, { ok: 'Deshacer' })) return;
+        try {
+          const r = await SMG.pedirJson(`/operaciones/horas-maquinas/${d.id}/revisiones/${btnDeshacer.dataset.deshacer}/deshacer`, { method: 'POST' });
+          showToast(r.mensaje, 'success');
+          verDetalleParte(d.id);
+          if (window.opdTrasCambio) window.opdTrasCambio();
+        } catch (err) { showToast(err.message, 'error'); }
       };
       const btnFoto = document.getElementById('detalle-foto-guardar');
       if (btnFoto) btnFoto.onclick = async () => {

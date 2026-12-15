@@ -1,5 +1,6 @@
 /* Operaciones › vista del Supervisor de obra. Una pantalla por hash (#panel, #partes, #actas, #actas/3, #combustible,
-   #rendimiento, #indicadores, #equipos). Solo lectura: el alcance por obra y la ausencia de datos económicos los resuelve el servidor
+   #rendimiento, #indicadores, #equipos). Solo lectura, salvo la revisión de partes sin controlar (#partes: se abre el parte con su foto,
+   se corrige y queda para que Administración lo valide). El alcance por obra y la ausencia de datos económicos los resuelve el servidor
    (supervisor_obra.py). Obra y período se comparten entre pantallas. Un dato que falta llega como null y se muestra «—». */
 (function () {
   'use strict';
@@ -41,7 +42,9 @@
   const tabla = (cols, filas, pie = '') => `<div class="table-scroll"><table class="tbl tbl-static tbl-auto"><thead><tr>${cols.map((c) => `<th scope="col" class="${c[1] || ''}">${c[0]}</th>`).join('')}</tr></thead>
     <tbody>${filas || `<tr><td colspan="${cols.length}" class="muted">Sin partes en lo seleccionado.</td></tr>`}</tbody>${pie ? `<tfoot><tr class="tot">${pie}</tr></tfoot>` : ''}</table></div>`;
   const n = (v) => `<td class="num">${v}</td>`;
-  const control = (p) => (p.controlado ? '<span class="chip chip-ok">Controlado</span>' : '<span class="chip chip-warn">Pendiente</span>');
+  const control = (p) => (p.controlado ? '<span class="chip chip-ok">Controlado</span>'
+    : p.revision ? `<span class="chip chip-accent" title="${e(`Revisado por ${p.revision.usuario} el ${fmtDia(p.revision.fecha.slice(0, 10))}: ${p.revision.cambios ? plural(p.revision.cambios, 'cambio', 'cambios') : 'sin cambios'}. Falta que Administración lo controle.`)}">Revisado</span>`
+    : '<span class="chip chip-warn">Pendiente</span>');
   const equipoTxt = (x) => e([x.tipo, x.descripcion].filter(Boolean).join(' '));
   const info = (t) => `<div class="callout info" style="margin:0">${icon('info')}<div>${t}</div></div>`;
   const imprimir = `<button type="button" class="btn so-noprint" data-acc="imprimir">${icon('printer')}Imprimir</button>`;
@@ -186,12 +189,12 @@
     html(d) {
       const f = S.partes;
       const op = (v, t, sel) => `<option value="${e(v)}" ${v === sel ? 'selected' : ''}>${e(t)}</option>`;
-      return `${cabecera('Partes diarios', `Todos los partes de ${susObras()}, controlados y pendientes.`, d.dato)}${filtros()}
+      return `${cabecera('Partes diarios', `Todos los partes de ${susObras()}, controlados y pendientes. Abrí un parte pendiente para revisarlo con su foto y corregirlo: el cambio queda para que Administración lo valide.`, d.dato)}${filtros()}
         <div class="card so-filtros"><label class="field">Equipo<select class="select" data-pf="ci">${op('', 'Todos', f.ci)}${d.equipos.map((c) => op(c, c, f.ci)).join('')}</select></label>
-          <label class="field">Control<select class="select" data-pf="estado">${op('', 'Todos', f.estado)}${op('controlados', 'Controlados', f.estado)}${op('pendientes', 'Pendientes', f.estado)}</select></label>
+          <label class="field">Control<select class="select" data-pf="estado">${op('', 'Todos', f.estado)}${op('controlados', 'Controlados', f.estado)}${op('pendientes', 'Pendientes', f.estado)}${op('revisados', 'Revisados, sin controlar', f.estado)}${op('sin_revisar', 'Sin revisar', f.estado)}</select></label>
           <label class="field so-obra">Buscar<input type="search" class="input" data-pf="q" value="${e(f.q)}" placeholder="N.º de parte, operador, trabajo o novedad"></label></div>
         ${tarjeta(plural(d.total.partes, 'parte', 'partes'), tabla([['Fecha'], ['N.º parte'], ['CI'], ['Obra'], ['Turno'], ['Operador'], ['Trabajos'], ['Hs', 'num'], ['Km', 'num'], ['Viajes', 'num'], ['Gasoil (L)', 'num'], ['Novedades'], ['Control'], ['Foto']],
-          d.partes.map((p) => `<tr><td>${fmtDia(p.fecha)}</td><td>${e(p.nro_parte)}</td><td><b>${e(p.ci)}</b></td><td>${p.cc}</td><td>${e(p.turno)}</td><td>${e(p.operador)}</td><td>${e(p.trabajos)}</td>${n(nx(p.hs))}${n(nx(p.km))}${n(nx(p.viajes))}${n(nx(p.gasoil))}<td>${e(p.novedades)}</td><td>${control(p)}</td>
+          d.partes.map((p) => `<tr class="so-fila" data-parte="${p.id}" title="${p.controlado ? 'Ver el parte' : 'Revisar el parte'}"><td>${fmtDia(p.fecha)}</td><td><button type="button" class="btn-link" aria-label="${p.controlado ? 'Ver' : 'Revisar'} el parte ${e(p.nro_parte)}">${e(p.nro_parte) || 's/n'}</button></td><td><b>${e(p.ci)}</b></td><td>${p.cc}</td><td>${e(p.turno)}</td><td>${e(p.operador)}</td><td>${e(p.trabajos)}</td>${n(nx(p.hs))}${n(nx(p.km))}${n(nx(p.viajes))}${n(nx(p.gasoil))}<td>${e(p.novedades)}</td><td>${control(p)}</td>
             <td>${p.foto ? `<a href="/api/obra/partes/${p.id}/foto" target="_blank" rel="noopener" aria-label="Foto del parte ${e(p.nro_parte)}">${icon('image')}</a>` : ''}</td></tr>`).join(''),
           d.partes.length ? `<td colspan="7">Total de ${plural(d.total.partes, 'parte', 'partes')}</td>${n(nx(d.total.hs))}${n(nx(d.total.km))}${n(nx(d.total.viajes))}${n(nx(d.total.gasoil))}<td colspan="3"></td>` : '')
           + (d.paginas > 1 ? `<div class="pager so-noprint"><button type="button" class="btn btn-sm" data-pag="${d.pagina - 1}" ${d.pagina <= 1 ? 'disabled' : ''}>Anterior</button><span>Página ${d.pagina} de ${d.paginas}</span><button type="button" class="btn btn-sm" data-pag="${d.pagina + 1}" ${d.pagina >= d.paginas ? 'disabled' : ''}>Siguiente</button></div>` : ''))}`;
@@ -300,6 +303,153 @@
     },
   };
 
+  // ---------------------------------------------------------------- revisión de un parte (foto + formulario)
+  // Los campos y sus validaciones son los del escritorio; el servidor aplica el cambio y guarda antes → después.
+  const NUMEROS = ['hs_inicio', 'hs_final', 'km_inicio', 'km_final', 'hs_desplazamiento', 'hs_mantenimiento', 'hs_reparaciones', 'hs_disposicion', 'viajes', 'gasoil', 'aceite'];
+  const TEXTOS = ['fecha_parte', 'nro_parte', 'ci', 'obra', 'cliente', 'orden_compra', 'turno', 'acoplado', 'descripcion_trabajos', 'no_programadas', 'novedades', 'firma_parte', 'control_supervisor'];
+  const R = { opciones: null, parte: null, origen: null, giro: 0 };
+  const dlg = document.createElement('div');
+  dlg.className = 'modal is-toggle';
+  dlg.id = 'so-revision';
+  document.body.appendChild(dlg);
+
+  const operadorTxt = (legajo, nombre) => (legajo ? `${legajo} - ${nombre}` : nombre || '');
+  const opciones = (lista, actual) => {   // el valor que el parte ya tiene se ofrece aunque no esté en la lista
+    const vals = [...new Set([...(actual ? [actual] : []), ...lista])];
+    return vals.map((v) => `<option value="${e(v)}" ${v === actual ? 'selected' : ''}>${e(v)}</option>`).join('');
+  };
+  const lista = (id, vals) => `<datalist id="${id}">${vals.map((v) => `<option value="${e(v)}"></option>`).join('')}</datalist>`;
+  const campo = (etq, html, cls = '') => `<label class="field ${cls}">${etq}${html}</label>`;
+  const inp = (k, v, extra = '') => `<input class="input" name="${k}" value="${e(v == null ? '' : String(v))}" ${extra}>`;
+  const num = (k, v) => inp(k, v == null || v === 0 ? '' : String(v).replace('.', ','), 'inputmode="decimal" autocomplete="off"');
+  const valorNum = (s) => { const t = String(s || '').trim().replace(/\s/g, ''); if (!t) return 0; const x = Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t); return Number.isFinite(x) ? x : NaN; };
+
+  function datosForm() {
+    const f = dlg.querySelector('form');
+    const d = {};
+    TEXTOS.forEach((k) => { d[k] = f.elements[k].value.trim(); });
+    NUMEROS.forEach((k) => { d[k] = f.elements[k].value.trim(); });
+    const op = f.elements.operador.value.trim();
+    const elegido = R.opciones.operadores.find((o) => operadorTxt(o.legajo, o.nombre) === op);
+    const m = op.match(/^(\d+)\s*-\s*(.+)$/);
+    d.legajo_empleado = elegido ? elegido.legajo : m ? m[1] : '';
+    d.maquinista = elegido ? elegido.nombre : m ? m[2] : op;
+    return d;
+  }
+  // Total de horas y km como los calcula el servidor (final − inicial cuando el final es mayor).
+  function totales() {
+    const f = dlg.querySelector('form');
+    if (!f) return;
+    const t = (a, b) => { const i = valorNum(f.elements[a].value), x = valorNum(f.elements[b].value); return x > 0 && x >= i ? nx(x - i) : '—'; };
+    dlg.querySelector('#so-rv-hs').textContent = t('hs_inicio', 'hs_final');
+    dlg.querySelector('#so-rv-km').textContent = t('km_inicio', 'km_final');
+    const cambios = Object.entries(datosForm()).filter(([k, v]) => String(v) !== String(R.origen[k])).length;
+    dlg.querySelector('[data-rv="guardar"]').lastChild.textContent = cambios ? 'Guardar corrección' : 'Marcar como revisado';
+  }
+
+  function historial(revs) {
+    if (!revs.length) return '';
+    const val = (v) => (v == null || v === '' ? '<span class="muted">vacío</span>' : e(typeof v === 'number' ? nx(v) : v));
+    return `<details class="card card-fold" ${revs.some((r) => !r.deshecha_en) ? 'open' : ''}><summary class="card-head"><span><b>Revisiones</b> · ${revs.length}</span>${icon('chevron-down', 'i-sm fold-ico')}</summary><div class="card-body"><ul class="so-lista">
+      ${revs.map((r) => `<li style="display:block"><b>${e(r.usuario)}</b> <span class="muted">${fmtDia(r.fecha.slice(0, 10))} ${e(r.fecha.slice(11, 16))}</span>
+        ${r.deshecha_en ? `<span class="chip chip-muted">Deshecha por ${e(r.deshecha_por)}</span>` : ''}
+        ${r.cambios.length ? `<div>${r.cambios.map((c) => `${e(c.etiqueta)}: ${val(c.antes)} → <b>${val(c.despues)}</b>`).join('<br>')}</div>` : '<div class="muted">Revisado sin cambios.</div>'}</li>`).join('')}</ul></div></details>`;
+  }
+
+  function pintarRevision(det) {
+    const p = det.parte, o = R.opciones, sololectura = p.controlado;
+    const dis = sololectura ? 'disabled' : '';
+    R.parte = p;
+    const opActual = operadorTxt(p.legajo_empleado, p.maquinista);
+    const foto = det.foto
+      ? `<div class="so-rv-foto"><a href="/api/obra/partes/${p.id}/foto" target="_blank" rel="noopener" title="Abrir la foto en otra pestaña"><img src="/api/obra/partes/${p.id}/foto" alt="Foto del parte N.º ${e(p.nro_parte)}" style="transform:rotate(${R.giro}deg)"></a>
+          <div class="so-rv-fotobar"><button type="button" class="btn btn-sm" data-rv="girar">${icon('refresh')}Girar</button><a class="btn btn-sm" href="/api/obra/partes/${p.id}/foto" target="_blank" rel="noopener">${icon('image')}Ver grande</a></div></div>`
+      : `<div class="so-rv-foto so-rv-sinfoto"><p class="muted">${p.controlado ? 'El parte ya se controló: su foto se archivó en Administración.' : 'Este parte no tiene foto en el servidor.'}</p></div>`;
+    dlg.innerHTML = `<div class="modal-panel lg" role="dialog" aria-modal="true" aria-labelledby="so-rv-titulo">
+      <div class="modal-head"><h2 id="so-rv-titulo">Parte N.º ${e(p.nro_parte) || 's/n'} · ${e(p.ci)} · ${fmtDia(p.fecha_parte)}</h2>
+        ${p.controlado ? `<span class="chip chip-ok">Controlado por ${e(p.control)}</span>` : det.revisiones.some((r) => !r.deshecha_en) ? '<span class="chip chip-accent">Revisado, sin controlar</span>' : '<span class="chip chip-warn">Pendiente</span>'}
+        <span class="spacer"></span><button type="button" class="btn btn-ghost btn-icon" data-rv="cerrar" aria-label="Cerrar">${icon('x')}</button></div>
+      <div class="modal-body"><div class="so-rv">${foto}
+        <form class="so-rv-form" novalidate autocomplete="off">
+          ${sololectura ? info(`Este parte ya fue controlado por ${e(p.control)}: no se puede modificar desde aquí.`) : info('Compará con la foto y corregí lo que esté mal. Al guardar, el cambio se aplica al parte y queda registrado (antes → después) para que Administración lo valide al controlarlo.')}
+          <fieldset ${dis}><legend>Parte</legend><div class="form-grid">
+            ${campo('Fecha', inp('fecha_parte', p.fecha_parte.slice(0, 10), 'type="date"'))}${campo('N.º de parte', inp('nro_parte', p.nro_parte))}
+            ${campo('Equipo (CI)', inp('ci', p.ci, 'list="so-rv-ci"'))}${campo('Turno', `<select class="select" name="turno">${opciones(o.turnos, p.turno)}</select>`)}
+            ${campo('Centro de costos', `<select class="select" name="obra">${opciones(o.centros_costos, p.obra)}</select>`, 'span-all')}
+            ${campo('Cliente', `<select class="select" name="cliente"><option value="">Elegir…</option>${opciones(o.clientes, p.cliente)}</select>`)}${campo('Orden de compra', inp('orden_compra', p.orden_compra))}
+            ${campo('Operador', inp('operador', opActual, 'list="so-rv-op" placeholder="Legajo o nombre"'), 'span-all')}
+            ${campo('Acoplado', inp('acoplado', p.acoplado, 'list="so-rv-acop"'))}${campo('Supervisor SMG', inp('control_supervisor', p.control_supervisor, 'list="so-rv-sup"'))}
+          </div></fieldset>
+          <fieldset ${dis}><legend>Horómetro y kilómetros</legend><div class="form-grid so-rv-nums">
+            ${campo('Horómetro inicial', num('hs_inicio', p.hs_inicio))}${campo('Horómetro final', num('hs_final', p.hs_final))}${campo('Hs efectivas', '<span class="field-val" id="so-rv-hs">—</span>')}
+            ${campo('Km inicial', num('km_inicio', p.km_inicio))}${campo('Km final', num('km_final', p.km_final))}${campo('Km recorridos', '<span class="field-val" id="so-rv-km">—</span>')}
+            ${campo('Hs desplazamiento', num('hs_desplazamiento', p.hs_desplazamiento))}${campo('Hs mantenimiento', num('hs_mantenimiento', p.hs_mantenimiento))}
+            ${campo('Hs reparaciones', num('hs_reparaciones', p.hs_reparaciones))}${campo('Hs a disposición', num('hs_disposicion', p.hs_disposicion))}
+            ${campo('No programadas', `<select class="select" name="no_programadas"><option value="">—</option>${opciones(o.no_programadas, p.no_programadas)}</select>`)}
+          </div></fieldset>
+          <fieldset ${dis}><legend>Viajes y consumos</legend><div class="form-grid so-rv-nums">
+            ${campo('Viajes', num('viajes', p.viajes))}${campo('Gasoil (L)', num('gasoil', p.gasoil))}${campo('Aceite (L)', num('aceite', p.aceite))}
+          </div></fieldset>
+          <fieldset ${dis}><legend>Trabajos y novedades</legend><div class="form-grid">
+            ${campo('Trabajos realizados', `<textarea class="input" name="descripcion_trabajos" rows="2">${e(p.descripcion_trabajos)}</textarea>`, 'span-all')}
+            ${campo('Novedades', `<textarea class="input" name="novedades" rows="2">${e(p.novedades)}</textarea>`, 'span-all')}
+            ${campo('Firma del parte', inp('firma_parte', p.firma_parte, 'list="so-rv-firma"'), 'span-all')}
+          </div></fieldset>
+          ${historial(det.revisiones)}
+          ${lista('so-rv-ci', o.equipos.map((x) => x.ci))}${lista('so-rv-op', o.operadores.map((x) => operadorTxt(x.legajo, x.nombre)))}${lista('so-rv-acop', o.acoplados)}
+          ${lista('so-rv-sup', o.operadores.map((x) => x.nombre))}${lista('so-rv-firma', o.firmas)}
+        </form></div></div>
+      <div class="modal-foot"><p class="field-error" id="so-rv-error" role="alert" hidden></p><span class="spacer"></span><button type="button" class="btn" data-rv="cerrar">${sololectura ? 'Cerrar' : 'Cancelar'}</button>
+        ${sololectura ? '' : `<button type="button" class="btn btn-primary" data-rv="guardar">${icon('check')}<span>Marcar como revisado</span></button>`}</div></div>`;
+    if (!sololectura) { R.origen = datosForm(); totales(); }   // lo que se compara para saber si hubo cambios
+    else { dlg.querySelector('#so-rv-hs').textContent = nx(p.total_hs); dlg.querySelector('#so-rv-km').textContent = nx(p.km_total); }
+  }
+
+  async function revisar(id, fila) {
+    R.volver = fila ? fila.querySelector('button') : null;
+    R.giro = 0;
+    try {
+      const [det] = await Promise.all([pedirJson(`/api/obra/partes/${id}`), R.opciones ? null : pedirJson('/api/obra/partes/opciones').then((o) => { R.opciones = o; })]);
+      pintarRevision(det);
+      dlg.classList.add('open');
+      document.body.style.overflow = 'hidden';
+      (dlg.querySelector('form [name="ci"]:not(:disabled)') || dlg.querySelector('[data-rv="cerrar"]')).focus();
+    } catch (err) { SMG.toast(err.message, 'error'); }
+  }
+  function cerrarRevision() {
+    dlg.classList.remove('open');
+    dlg.innerHTML = '';
+    document.body.style.overflow = '';
+    if (R.volver && document.contains(R.volver)) R.volver.focus();
+  }
+  async function guardarRevision(boton) {
+    const d = datosForm();
+    const malo = NUMEROS.find((k) => Number.isNaN(valorNum(d[k])));
+    const error = dlg.querySelector('#so-rv-error');
+    if (malo) { error.textContent = `Revisá el número de «${dlg.querySelector(`[name="${malo}"]`).closest('label').firstChild.textContent.trim()}».`; error.hidden = false; return; }
+    NUMEROS.forEach((k) => { d[k] = valorNum(d[k]); });
+    boton.disabled = true;
+    try {
+      const r = await pedirJson(`/api/obra/partes/${R.parte.id}`, { method: 'PUT', body: JSON.stringify(d) });
+      cerrarRevision();
+      SMG.toast(r.mensaje, 'ok');
+      cargar(true);
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+      boton.disabled = false;
+    }
+  }
+  dlg.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-rv]');
+    if (ev.target === dlg || (b && b.dataset.rv === 'cerrar')) cerrarRevision();
+    else if (b && b.dataset.rv === 'guardar') guardarRevision(b);
+    else if (b && b.dataset.rv === 'girar') { R.giro = (R.giro + 90) % 360; dlg.querySelector('.so-rv-foto img').style.transform = `rotate(${R.giro}deg)`; }
+  });
+  dlg.addEventListener('input', totales);
+  dlg.addEventListener('change', totales);
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && dlg.classList.contains('open') && !SMG.hayConfirmAbierto()) cerrarRevision(); });
+
   // ---------------------------------------------------------------- carga y refresco
   const rango = () => new URLSearchParams({ desde: S.desde, hasta: S.hasta, cc: S.cc || 0 }).toString();
   function ruta() {
@@ -364,10 +514,11 @@
     espera = setTimeout(() => cargar(), 300);
   });
   raiz.addEventListener('click', (ev) => {
-    const b = ev.target.closest('[data-filtroeq],[data-atajo],[data-metrica],[data-tipo],[data-pag],[data-punto],[data-periodo],[data-acc],[data-equipo],[data-ir]');
+    const b = ev.target.closest('[data-filtroeq],[data-atajo],[data-metrica],[data-tipo],[data-pag],[data-punto],[data-periodo],[data-acc],[data-equipo],[data-ir],[data-parte]');
     if (!b) return;
     const d = b.dataset;
-    if (d.filtroeq != null) { S.filtroEq = d.filtroeq; pintar(); }
+    if (d.parte) { if (!ev.target.closest('a')) revisar(Number(d.parte), b); }
+    else if (d.filtroeq != null) { S.filtroEq = d.filtroeq; pintar(); }
     else if (d.acc === 'cerrar-equipo') { S.equipo = null; pintar(); }
     else if (d.atajo) { const [desde, hasta] = ATAJOS[d.atajo][1](); cambiarFiltro({ desde, hasta }); }
     else if (d.metrica) { S.metrica = d.metrica; pintar(); }

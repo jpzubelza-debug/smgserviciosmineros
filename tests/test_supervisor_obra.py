@@ -154,6 +154,8 @@ class SupervisorObraTests(unittest.TestCase):
             for m in metodos - {"HEAD", "OPTIONS"}:
                 if m == "GET" and main.supervisor_obra.RUTAS.match(url):
                     continue
+                if m == "PUT" and main.supervisor_obra.RUTA_REVISION.match(url):
+                    continue  # revisión de partes: la prueba test_16
                 r = self.sup.request(m, url)
                 if r.status_code != 403:
                     abiertas.append((m, url, r.status_code))
@@ -383,6 +385,52 @@ class SupervisorObraTests(unittest.TestCase):
         self.assertEqual(ok(self.adm.get("/admin/centros-costos"))[0].keys(), {"id", "nombre"})
 
     # ---- sesión obligatoria
+    def test_16_revision_de_partes(self):
+        """El supervisor corrige un parte sin controlar de su obra; queda registrado y Administración lo valida o lo deshace."""
+        with db() as conn:
+            pid = parte(conn, "ZT-1", 20, 209, 8, control="", gasoil=100, hs_inicio="1000", hs_final="1008", maquinista="Operador de prueba",
+                        cliente="Cliente viejo sin código", descripcion_trabajos="Riego")
+            controlado = parte(conn, "ZT-1", 21, 209, 8, control="OK", descripcion_trabajos="Riego")
+            legajo, nombre = conn.execute("SELECT legajo, nombre FROM personal WHERE UPPER(COALESCE(activo, 'ACTIVO')) = 'ACTIVO' AND TRIM(nombre) <> '' LIMIT 1").fetchone()
+        det = self.obra(f"partes/{pid}")
+        self.assertEqual((det["parte"]["obra"], det["parte"]["gasoil"], det["revisiones"]), (OBRAS[209], 100, []))
+        self.assertTrue({"equipos", "centros_costos", "clientes", "operadores"} <= set(self.obra("partes/opciones")))
+        # Corrige gasoil, horómetro final y operador; el resto viaja igual (cliente viejo incluido).
+        p = det["parte"]
+        cuerpo = {**{k: p[k] for k in ("fecha_parte", "nro_parte", "ci", "obra", "cliente", "turno", "descripcion_trabajos", "hs_inicio")},
+                  "gasoil": 110, "hs_final": "1009", "legajo_empleado": str(legajo), "maquinista": nombre}
+        r = ok(self.sup.put(f"{API}/partes/{pid}", json=cuerpo))
+        self.assertEqual({c["campo"] for c in r["cambios"]}, {"gasoil", "hs_final", "total_hs", "maquinista", "legajo_empleado"})
+        with db() as conn:
+            f = conn.execute("SELECT * FROM horas_maquinas WHERE id = ?", (pid,)).fetchone()
+        self.assertEqual((f["gasoil"], f["total_hs"], f["maquinista"], f["cliente"], f["control"]), (110, 9, nombre, "Cliente viejo sin código", None))
+        fila = next(x for x in self.obra("partes", desde="2025-01-20", hasta="2025-01-20")["partes"] if x["id"] == pid)
+        self.assertEqual((fila["revision"]["usuario"], fila["revision"]["cambios"]), (CORREO, 5))
+        self.assertEqual([x["id"] for x in self.obra("partes", desde="2025-01-20", hasta="2025-01-21", estado="revisados")["partes"]], [pid])
+        # Sin cambios: queda marcado como revisado.
+        self.assertIn("sin cambios", ok(self.sup.put(f"{API}/partes/{pid}", json=cuerpo))["mensaje"])
+        # Controlado o de otra obra: no se toca. Un dato inválido no guarda nada.
+        self.assertEqual(self.sup.put(f"{API}/partes/{controlado}", json=cuerpo).status_code, 409)
+        self.assertEqual(self.sup.put(f"{API}/partes/{self.ids['ajeno']}", json=cuerpo).status_code, 404)
+        self.assertEqual(self.sup.put(f"{API}/partes/{pid}", json={**cuerpo, "ci": "NO-EXISTE"}).status_code, 400)
+        self.assertEqual(self.sup.put(f"{API}/partes/{pid}", json={**cuerpo, "hs_final": "1009,5"}).status_code, 400)
+        # Administración ve las revisiones; solo se deshace la última vigente.
+        revs = ok(self.adm.get(f"/operaciones/horas-maquinas/{pid}"))["data"]["revisiones"]
+        self.assertEqual([len(x["cambios"]) for x in revs], [0, 5])
+        self.assertEqual(self.adm.post(f"/operaciones/horas-maquinas/{pid}/revisiones/{revs[1]['id']}/deshacer").status_code, 409)
+        ok(self.adm.post(f"/operaciones/horas-maquinas/{pid}/revisiones/{revs[0]['id']}/deshacer"))
+        ok(self.adm.post(f"/operaciones/horas-maquinas/{pid}/revisiones/{revs[1]['id']}/deshacer"))
+        with db() as conn:
+            f = conn.execute("SELECT * FROM horas_maquinas WHERE id = ?", (pid,)).fetchone()
+        self.assertEqual((f["gasoil"], f["total_hs"], f["hs_final"], f["maquinista"]), (100, 8, "1008", "Operador de prueba"))
+        self.assertEqual(self.sup.post(f"/operaciones/horas-maquinas/{pid}/revisiones/{revs[1]['id']}/deshacer").status_code, 403)
+        self.assertIsNone(ok(self.adm.get("/operaciones/horas-maquinas", params={"ci": "ZT-1", "fecha_desde": "2025-01-20", "fecha_hasta": "2025-01-20"}))["data"][0]["revision"])
+        # Cambiar la obra lo saca de su vista (el parte no era de esa obra).
+        ok(self.sup.put(f"{API}/partes/{pid}", json={**cuerpo, "obra": OBRAS[219]}))
+        self.assertEqual(self.sup.get(f"{API}/partes/{pid}").status_code, 404)
+        with db() as conn:
+            self.assertEqual(conn.execute("SELECT obra, proyecto FROM horas_maquinas WHERE id = ?", (pid,)).fetchone()[:], (OBRAS[219], OBRAS[219]))
+
     def test_20_sin_sesion_no_responde_ninguna_ruta(self):
         anonimo, abiertas = cliente(), []
         for ruta in main.app.routes:

@@ -6,6 +6,8 @@ Sigue el avance de SUS obras (centros de costos asignados en Administración, ta
 - En Operaciones solo entra a las rutas de RUTAS. Además usa los módulos de MODULOS_EXTRA que tenga tildados en Administración,
   con sus paneles y acciones, como cualquier usuario. Todo lo demás devuelve 403 (lo aplica el middleware de main.py).
 
+Corrige partes sin controlar de sus obras (revisión): el cambio se aplica y queda registrado para que Administración lo valide.
+
 Estado del dato: con un parte sin controlar en lo que se está mirando es PRELIMINAR; si no, VERIFICADO.
 Los indicadores usan todos los partes; la cantidad a certificar del acta, solo los controlados (igual que Administración).
 Un dato que falta (capacidad, ancho, horas) da None, que la pantalla muestra como «—»: nunca cero.
@@ -49,6 +51,8 @@ def permitida(perfil, metodo, ruta):
     lectura = metodo in ("GET", "HEAD")
     if lectura and RUTAS.match(ruta):
         return True
+    if metodo == "PUT" and RUTA_REVISION.match(ruta):
+        return True  # revisión de un parte sin controlar de sus obras (el alcance lo controla el endpoint)
     if ruta.startswith("/gestion_operativa") and "gestion_operativa" not in (perfil["paneles"].get("logistica") or []):
         return False  # muestra costos: exige el panel también en sus datos
     if lectura and ruta == "/personal" and "almacen" in perfil["modulos"]:
@@ -99,6 +103,17 @@ def migrar(conn):
         por_nombre = {mck._norm(k): v for k, v in _FAMILIA_TIPO.items()}
         for t in conn.execute("SELECT id, nombre FROM mt_tipos_equipo").fetchall():
             conn.execute("UPDATE mt_tipos_equipo SET familia_indicador = ? WHERE id = ?", (por_nombre.get(mck._norm(t[1]), "GENERAL"), t[0]))
+    # Revisión de partes por el supervisor: qué cambió (antes → después) y el parte completo de antes, para deshacer.
+    conn.execute("""CREATE TABLE IF NOT EXISTS partes_revisiones (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        parte_id INTEGER NOT NULL,
+                        usuario TEXT NOT NULL,
+                        fecha TEXT NOT NULL,
+                        cambios_json TEXT NOT NULL DEFAULT '[]',
+                        antes_json TEXT NOT NULL DEFAULT '{}',
+                        deshecha_en TEXT,
+                        deshecha_por TEXT)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_partes_revisiones_parte ON partes_revisiones (parte_id, id)")
 
 
 # ============================================================================
@@ -277,21 +292,151 @@ def partes_lista(conn, ccs, desde, hasta, cc=None, ci="", estado="", q="", pagin
     if ci:
         partes = [p for p in partes if p["_ci"] == ci.strip().upper()]
         dato.update(estado_dato(partes))
+    revision = revisados(conn, [p["id"] for p in partes if not am.controlado(p)])
     if estado in ("pendientes", "controlados"):
         partes = [p for p in partes if am.controlado(p) == (estado == "controlados")]
+    elif estado in ("revisados", "sin_revisar"):  # entre los sin controlar
+        partes = [p for p in partes if not am.controlado(p) and (p["id"] in revision) == (estado == "revisados")]
     if q.strip():
         campos = ("nro_parte", "ci", "maquinista", "legajo_empleado", "descripcion_trabajos", "novedades")
         partes = [p for p in partes if mck._norm(q) in mck._norm(" ".join(am._texto(p.get(c)) for c in campos))]
     partes = partes[::-1]  # lo último primero
     fotos = {f[0] for f in conn.execute("SELECT parte_id FROM partes_fotos WHERE archivo IS NOT NULL")}
     return {"dato": dato, "equipos": equipos, "total": _sumar(partes), "pagina": pagina, "paginas": max(1, -(-len(partes) // por_pagina)),
-            "partes": [{**_parte(p), "foto": p["id"] in fotos} for p in partes[(pagina - 1) * por_pagina:pagina * por_pagina]]}
+            "partes": [{**_parte(p), "foto": p["id"] in fotos, "revision": revision.get(p["id"])} for p in partes[(pagina - 1) * por_pagina:pagina * por_pagina]]}
 
 
 def parte_para_foto(conn, ccs, parte_id):
     condicion, valores = am.filtro_ccs(conn, ccs)
     f = am._fila(conn, f"SELECT id, nro_parte, ci, fecha_parte FROM horas_maquinas WHERE id = ? AND {condicion}", [parte_id, *valores])
     return f or am._err("NO_EXISTE", "parte diario no encontrado")
+
+
+# ============================================================================
+# Revisión de partes: el supervisor corrige un parte que todavía no se controló. El cambio se aplica al parte y queda
+# registrado (antes → después) en partes_revisiones; Administración lo valida al controlarlo o deshace la última revisión.
+# La validación de cada campo es la del escritorio (main._actualizar_parte_diario).
+# ============================================================================
+RUTA_REVISION = re.compile(r"^/api/obra/partes/\d+$")
+CAMPOS_PARTE = [
+    ("fecha_parte", "Fecha"), ("nro_parte", "N.º de parte"), ("ci", "CI"), ("obra", "Centro de costos"), ("cliente", "Cliente"),
+    ("orden_compra", "Orden de compra"), ("turno", "Turno"), ("legajo_empleado", "Legajo"), ("maquinista", "Operador"),
+    ("acoplado", "Acoplado"), ("descripcion_trabajos", "Trabajos"), ("hs_inicio", "Horómetro inicial"), ("hs_final", "Horómetro final"),
+    ("total_hs", "Hs efectivas"), ("km_inicio", "Km inicial"), ("km_final", "Km final"), ("km_total", "Km recorridos"),
+    ("hs_desplazamiento", "Hs desplazamiento"), ("hs_mantenimiento", "Hs mantenimiento"), ("hs_reparaciones", "Hs reparaciones"),
+    ("hs_disposicion", "Hs a disposición"), ("no_programadas", "No programadas"), ("viajes", "Viajes"), ("gasoil", "Gasoil (L)"),
+    ("aceite", "Aceite (L)"), ("novedades", "Novedades"), ("firma_parte", "Firma del parte"), ("control_supervisor", "Supervisor SMG"),
+]
+_NUMERICOS = {"hs_inicio", "hs_final", "total_hs", "km_inicio", "km_final", "km_total", "hs_desplazamiento", "hs_mantenimiento",
+              "hs_reparaciones", "hs_disposicion", "viajes", "gasoil", "aceite"}
+# Al deshacer se restauran, además de los campos cambiados, los que el servidor calcula a partir de ellos.
+_DERIVADOS = ("proyecto", "total_hs", "km_total", "total_hs_control", "centro_costo_id")
+
+
+def _mostrar(campo, valor):
+    if campo in _NUMERICOS:
+        return am.num(valor)
+    if campo == "no_programadas" and am.num(valor) == 0:
+        return ""  # la columna nace con 0 por defecto: es «sin dato»
+    return am._texto(valor)
+
+
+def _obra(p, centros):
+    """La obra del parte como «209 - Nombre» (la que lo ubica en un centro de costos, sea Obra o Proyecto); si no tiene, el texto cargado."""
+    cc = am._cc_de_parte(p, centros)
+    return am._cc_txt(centros, cc) if cc is not None else am._texto(p.get("obra"))
+
+
+def _diferencias(antes, despues, centros):
+    """Campos que cambiaron. Vacío y cero valen lo mismo en los números (el parte guarda 0 por defecto).
+    La obra se compara por centro de costos: pasar de «Mantenimiento…» con Proyecto «209 - …» a «209 - …» no es un cambio."""
+    cambios = []
+    for campo, etiqueta in CAMPOS_PARTE:
+        if campo == "obra":
+            a, d = _obra(antes, centros), _obra(despues, centros)
+        else:
+            a, d = _mostrar(campo, antes.get(campo)), _mostrar(campo, despues.get(campo))
+        distinto = (a or 0) != (d or 0) if campo in _NUMERICOS else a != d
+        if distinto:
+            cambios.append({"campo": campo, "etiqueta": etiqueta, "antes": a, "despues": d})
+    return cambios
+
+
+def _parte_de(conn, ccs, parte_id):
+    condicion, valores = am.filtro_ccs(conn, ccs)
+    return am._fila(conn, f"SELECT * FROM {am.TABLA_PARTES} WHERE id = ? AND {condicion}", [parte_id, *valores]) \
+        or am._err("NO_EXISTE", "parte diario no encontrado")
+
+
+def revisiones(conn, parte_id):
+    filas = am._filas(conn, "SELECT * FROM partes_revisiones WHERE parte_id = ? ORDER BY id DESC", (parte_id,))
+    return [{"id": f["id"], "usuario": f["usuario"], "fecha": f["fecha"], "cambios": json.loads(f["cambios_json"] or "[]"),
+             "deshecha_en": f["deshecha_en"], "deshecha_por": f["deshecha_por"]} for f in filas]
+
+
+def revisados(conn, ids):
+    """Última revisión vigente de cada parte: {id: {usuario, fecha, cambios}}."""
+    ids, salida = sorted(set(ids)), {}
+    for i in range(0, len(ids), 400):
+        lote = ids[i:i + 400]
+        for f in conn.execute(f"""SELECT parte_id, usuario, fecha, cambios_json FROM partes_revisiones
+                                  WHERE deshecha_en IS NULL AND parte_id IN ({','.join('?' for _ in lote)}) ORDER BY id""", lote):
+            salida[f[0]] = {"usuario": f[1], "fecha": f[2], "cambios": len(json.loads(f[3] or "[]"))}
+    return salida
+
+
+def parte_detalle(conn, ccs, parte_id):
+    """El parte completo para revisarlo, con su foto (si sigue en el servidor) y las revisiones anteriores."""
+    p, centros = _parte_de(conn, ccs, parte_id), am._centros(conn)
+    foto = conn.execute("SELECT 1 FROM partes_fotos WHERE parte_id = ? AND archivo IS NOT NULL", (parte_id,)).fetchone() is not None
+    return {"parte": {"id": p["id"], **{c: _mostrar(c, p.get(c)) for c, _ in CAMPOS_PARTE}, "obra": _obra(p, centros), "cc": am._cc_de_parte(p, centros),
+                      "control": am._texto(p.get("control")), "controlado": am.controlado(p)},
+            "foto": foto, "revisiones": revisiones(conn, parte_id)}
+
+
+def parte_para_revisar(conn, ccs, parte_id):
+    p = _parte_de(conn, ccs, parte_id)
+    if am.controlado(p):
+        am._err("INMUTABLE", f"El parte N.º {am._texto(p['nro_parte']) or parte_id} ya fue controlado por {am._texto(p['control'])}: no se puede modificar.")
+    return p
+
+
+def datos_revision(conn, actual, payload):
+    """El parte actual con los campos que mandó el supervisor. Control, certificado y sub-alquiler no se tocan.
+    La obra va como «209 - Nombre»: Obra y Proyecto quedan iguales, como al editar en el escritorio."""
+    datos = {**actual, "obra": _obra(actual, am._centros(conn))}
+    for campo, _ in CAMPOS_PARTE:
+        if campo in payload:
+            datos[campo] = payload[campo]
+    datos["proyecto"] = datos["obra"]
+    return datos
+
+
+def registrar_revision(conn, parte_id, usuario, fecha, antes, despues):
+    """Guarda la revisión aunque no haya cambios: «revisado sin cambios» también le sirve a quien controla."""
+    cambios = _diferencias(antes, despues, am._centros(conn))
+    conn.execute("INSERT INTO partes_revisiones (parte_id, usuario, fecha, cambios_json, antes_json) VALUES (?, ?, ?, ?, ?)",
+                 (parte_id, usuario, fecha, am._dump(cambios), am._dump(antes)))
+    return cambios
+
+
+def deshacer_revision(conn, parte_id, revision_id, usuario, fecha):
+    """Vuelve el parte a como estaba antes de su última revisión vigente. Solo con el parte sin controlar.
+    Restaura los valores guardados tal cual (sin volver a validarlos: son los que el parte ya tenía)."""
+    p = am._fila(conn, f"SELECT * FROM {am.TABLA_PARTES} WHERE id = ?", (parte_id,)) or am._err("NO_EXISTE", "parte diario no encontrado")
+    if am.controlado(p):
+        am._err("INMUTABLE", "El parte ya fue controlado: para cambiarlo, editalo desde Partes diarios.")
+    ultima = am._fila(conn, "SELECT * FROM partes_revisiones WHERE parte_id = ? AND deshecha_en IS NULL ORDER BY id DESC LIMIT 1", (parte_id,))
+    if not ultima or ultima["id"] != revision_id:
+        am._err("INMUTABLE", "Solo se puede deshacer la última revisión vigente del parte.")
+    cambios, antes = json.loads(ultima["cambios_json"] or "[]"), json.loads(ultima["antes_json"] or "{}")
+    columnas = [c for c in [*(x["campo"] for x in cambios), *_DERIVADOS] if c in antes and c in p]
+    if columnas:
+        conn.execute(f"UPDATE {am.TABLA_PARTES} SET {', '.join(f'{c} = ?' for c in columnas)} WHERE id = ?",
+                     [*(antes[c] for c in columnas), parte_id])
+    conn.execute("UPDATE partes_revisiones SET deshecha_en = ?, deshecha_por = ? WHERE id = ?", (fecha, usuario, revision_id))
+    return {"ok": True, "restaurados": len(cambios),
+            "mensaje": "Revisión deshecha: el parte volvió a como estaba antes." if cambios else "Se quitó la marca de revisado."}
 
 
 def combustible(conn, ccs, desde, hasta, cc=None):
