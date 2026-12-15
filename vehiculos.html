@@ -46,22 +46,28 @@
       </div>
 
       <!-- ============================== KPIs ============================== -->
-      <section class="kpis" aria-label="Indicadores">
+      <section class="kpis kpis-tight" aria-label="Indicadores">
         <article class="card kpi">
           <span class="kpi-label">Total de equipos</span>
           <span id="kpi-total" class="kpi-value">—</span>
           <span class="kpi-sub" id="kpi-total-sub">&nbsp;</span>
         </article>
-        <article class="card kpi">
+        <!-- Estado según Mantenimiento (misma fuente que /mantenimiento#equipos), no el campo manual de la ficha -->
+        <article class="card kpi" title="Estado según Mantenimiento">
           <span class="kpi-label">Operativos</span>
-          <span id="kpi-si" class="kpi-value">—</span>
-          <div class="bar" role="progressbar" aria-label="Porcentaje operativo" aria-valuemin="0" aria-valuemax="100" id="kpi-si-bar"><span style="width:0%" class="lv-success"></span></div>
-          <span class="kpi-sub" id="kpi-si-sub">&nbsp;</span>
+          <span id="kpi-op" class="kpi-value">—</span>
+          <div class="bar" role="progressbar" aria-label="Porcentaje operativo" aria-valuemin="0" aria-valuemax="100" id="kpi-op-bar"><span style="width:0%" class="lv-success"></span></div>
+          <span class="kpi-sub" id="kpi-op-sub">&nbsp;</span>
         </article>
-        <article class="card kpi" id="kpi-no-card">
-          <span class="kpi-label">No operativos</span>
-          <span id="kpi-no" class="kpi-value">—</span>
-          <span class="kpi-sub" id="kpi-no-sub">&nbsp;</span>
+        <article class="card kpi" id="kpi-fu-card" title="Estado según Mantenimiento">
+          <span class="kpi-label">Funcionales</span>
+          <span id="kpi-fu" class="kpi-value">—</span>
+          <span class="kpi-sub" id="kpi-fu-sub">&nbsp;</span>
+        </article>
+        <article class="card kpi" id="kpi-fs-card" title="Estado según Mantenimiento">
+          <span class="kpi-label">Fuera de servicio</span>
+          <span id="kpi-fs" class="kpi-value">—</span>
+          <span class="kpi-sub" id="kpi-fs-sub">&nbsp;</span>
         </article>
         <article class="card kpi">
           <span class="kpi-label">Habilitación global</span>
@@ -212,7 +218,8 @@
           <label class="field">Sector<input id="sector" class="input" list="dl-sector"></label>
           <label class="field">Proyecto<input id="proyecto" class="input" list="dl-proyecto"></label>
           <label class="field">Estado operativo
-            <select id="operativo" class="select"><option value="SI">Operativo</option><option value="NO">No operativo</option></select></label>
+            <select id="operativo" class="select"><option value="SI">Operativo</option><option value="NO">No operativo</option></select>
+            <span class="help">Dato de la ficha. El estado de la flota (tabla e indicadores) lo define Mantenimiento.</span></label>
           <label class="field">Alta en la flota
             <select id="activo" class="select"><option value="SI">Activo</option><option value="NO">Inactivo (dado de baja)</option></select></label>
           <p class="help span2">Un equipo inactivo no cuenta en indicadores ni gráficos y desaparece de partes, Tarja, Mantenimiento, viajes y compras. Su historial se conserva.</p>
@@ -283,11 +290,21 @@
 // =====================================================================================================
 // Utilidades
 // =====================================================================================================
-const { $, $$, css, collator, fmtNum, fmtFecha, icon, prefs, escapeHtml, fold, nivel, pedirJson, toast, confirmar, abrirMenu, cerrarMenu, posicionarMenu } = SMG;
+const { $, $$, css, collator, fmtNum, fmtFecha, fmtDia, icon, prefs, escapeHtml, fold, nivel, pedirJson, toast, confirmar, abrirMenu, cerrarMenu, posicionarMenu } = SMG;
 function esSi(v) { return String(v ?? "").trim().toUpperCase() === "SI"; }
 function esActivo(v) { return String(v.activo ?? "SI").trim().toUpperCase() !== "NO"; }
 const vehActivos = () => S.vehiculos.filter(esActivo);
 function normalizarProyecto(valor) { return (valor || "SIN DATO").toString().trim() || "SIN DATO"; }
+
+// Estado de la flota: lo define Mantenimiento (GET /vehiculos?con_estado=1 → estado_mt), con las mismas etiquetas y
+// colores que /mantenimiento#equipos. El campo manual «operativo» de la ficha ya no alimenta KPIs, columna ni filtro.
+const ESTADO_MT = { OPERATIVO: ["Operativo", "chip-ok"], FUNCIONAL: ["Funcional", "chip-warn"], FUERA_DE_SERVICIO: ["Fuera de servicio", "chip-bad"] };
+const estadoMt = (v) => (ESTADO_MT[v.estado_mt] ? v.estado_mt : "");
+const etiquetaEstado = (v) => (ESTADO_MT[v.estado_mt] || [""])[0];
+const pct1 = (n, total) => fmtNum(total ? (100 * n) / total : 0, 1);
+// Si el servidor no mandó el estado (p. ej. sigue con código anterior a con_estado), no se muestran ceros como si fueran datos.
+const hayEstadoMt = () => S.vehiculos.some((v) => "estado_mt" in v);
+const SIN_ESTADO_MT = "Sin datos de Mantenimiento: reiniciá el servidor o recargá la página";
 
 
 // =====================================================================================================
@@ -312,14 +329,21 @@ const COLS = [
   { k: "chasis", l: "Chasis", w: 190, mono: true },
   { k: "sector", l: "Sector", w: 120 },
   { k: "proyecto", l: "Proyecto", w: 130 },
-  { k: "operativo", l: "Operativo", w: 128 },
+  { k: "estado_mt", l: "Estado", w: 150 },
+  // Ubicación de Mantenimiento › Equipos (CC del último parte o traslado manual, p. ej. a taller)
+  { k: "ubicacion_mt", l: "Ubicación", w: 220, parte: true },
+  // Del último parte diario (verificado o no): GET /vehiculos?con_partes=1
+  { k: "ultimo_parte", l: "Último registro", w: 120, right: true, parte: true },
+  { k: "hs_final", l: "Hs final", w: 100, right: true, parte: true },
+  { k: "km_final", l: "Km final", w: 110, right: true, parte: true },
   ...HABS.map((h) => ({ k: h.campo, l: h.etiqueta, w: 84, hab: true })),
   { k: "_accion", l: "Acción", w: 56 },
 ];
+const COLS_PARTE = COLS.filter((c) => c.parte).map((c) => c.k);
 const VISTAS = {
   general: COLS.map((c) => c.k),
-  tecnica: ["codigo", "marca", "tipo", "modelo", "dominio", "anio", "motor", "chasis", "operativo", "_accion"],
-  habilitaciones: ["codigo", "tipo", "proyecto", "operativo", ...HABS.map((h) => h.campo), "_accion"],
+  tecnica: ["codigo", "marca", "tipo", "modelo", "dominio", "anio", "motor", "chasis", "estado_mt", "ultimo_parte", "hs_final", "km_final", "_accion"],
+  habilitaciones: ["codigo", "tipo", "proyecto", "estado_mt", ...HABS.map((h) => h.campo), "_accion"],
 };
 const opcionesSector = ["OBRAS", "GERENCIA", "TALLER", "LOGISTICA", "ADMINISTRACION"];
 const opcionesProyecto = ["Pirquitas", "Exar", "SDJ", "Rincón", "ARLI", "GEMAR", "VIAP"];
@@ -334,17 +358,27 @@ const S = {
   sort: { k: "codigo", dir: 1 },
   page: 1, pageSize: [25, 50, 100].includes(prefs.get("pageSize", 25)) ? prefs.get("pageSize", 25) : 25,
   vista: prefs.get("cols", null) ? "" : vistaInicial,
-  visibles: new Set(prefs.get("cols", null) || VISTAS[vistaInicial]),
+  // columnas guardadas antes del cambio: «operativo» pasó a «estado_mt»
+  visibles: new Set((prefs.get("cols", null) || VISTAS[vistaInicial]).map((k) => (k === "operativo" ? "estado_mt" : k))),
   issues: new Map(), dq: { motor: [], chasis: [], marca: [] },
   obsPedida: false,
 };
 S.visibles.add("codigo"); S.visibles.add("_accion");
+if (prefs.get("cols", null) && !prefs.get("cols_partes", false)) {
+  COLS_PARTE.forEach((k) => S.visibles.add(k));
+  prefs.set("cols", [...S.visibles]);
+}
+prefs.set("cols_partes", true);
 
 function valorCelda(v, k) {
-  if (k === "operativo" || k.startsWith("habilitacion_")) return esSi(v[k]) ? "SI" : "NO";
+  if (k === "estado_mt") return etiquetaEstado(v);
+  if (k === "ultimo_parte") return v.ultimo_parte ? fmtDia(v.ultimo_parte) : "";
+  if (k === "hs_final" || k === "km_final") return v[k] === null || v[k] === undefined ? "" : fmtNum(v[k]);
+  if (k.startsWith("habilitacion_")) return esSi(v[k]) ? "SI" : "NO";
   return String(v[k] ?? "").trim();
 }
-function chipValor(v, k) { return k === "operativo" ? (esSi(v.operativo) ? "SI" : "NO") : (String(v[k] ?? "").trim() || "SIN DATO"); }
+// El filtro f-operativo («Estado») filtra sobre el estado de Mantenimiento.
+function chipValor(v, k) { return k === "operativo" ? estadoMt(v) : (String(v[k] ?? "").trim() || "SIN DATO"); }
 
 // Indicadores y gráficos: solo equipos activos (los inactivos no cuentan).
 function datosBase() {
@@ -362,8 +396,10 @@ function datosTabla() {
     d = d.filter((v) => COLS.some((c) => c.k !== "_accion" && fold(valorCelda(v, c.k)).includes(q)));
   }
   const { k, dir } = S.sort;
+  const crudo = k === "ultimo_parte" || k === "hs_final" || k === "km_final"; // fecha ISO y números: ordenar por el valor, no por el texto
   return [...d].sort((a, b) => {
-    const x = valorCelda(a, k), y = valorCelda(b, k);
+    const x = crudo ? a[k] ?? "" : valorCelda(a, k), y = crudo ? b[k] ?? "" : valorCelda(b, k);
+    if (crudo && x !== "" && y !== "") return dir * (x < y ? -1 : x > y ? 1 : 0);
     if (!x && y) return 1;
     if (x && !y) return -1;
     return dir * collator.compare(x, y);
@@ -376,7 +412,7 @@ function datosTabla() {
 async function cargar() {
   if (!tiposCatalogo.tipos.length) await cargarTiposCatalogo();
   try {
-    const data = await pedirJson("/vehiculos?incluir_inactivos=1");
+    const data = await pedirJson("/vehiculos?incluir_inactivos=1&con_estado=1&con_partes=1");
     S.vehiculos = Array.isArray(data) ? data : [];
   } catch (e) {
     toast(`No se pudieron cargar los vehículos: ${e.message}`, "error");
@@ -429,7 +465,7 @@ function poblarFiltros() {
   for (const [k, etiqueta] of Object.entries(CHIPS)) {
     const sel = $(`#f-${k}`);
     const valores = k === "operativo"
-      ? [["SI", "Operativo"], ["NO", "No operativo"]].map(([v, l]) => [v, l])
+      ? Object.entries(ESTADO_MT).map(([v, [l]]) => [v, l])
       : opcionesUnicas(S.vehiculos, (v) => chipValor(v, k)).map(([v]) => [v, v]);
     if (S.chips[k] && !valores.some(([v]) => v === S.chips[k])) S.chips[k] = "";
     sel.innerHTML = `<option value="">${etiqueta}: todos</option>` + valores.map(([v, l]) => `<option value="${escapeHtml(v)}">${etiqueta}: ${escapeHtml(l)}</option>`).join("");
@@ -467,21 +503,32 @@ function onCambioFiltroResumen(valor) {
 // =====================================================================================================
 function renderKpis() {
   const d = datosBase(), total = d.length;
-  const si = d.filter((v) => esSi(v.operativo)).length, no = total - si;
-  const pctOp = total ? Math.round((si / total) * 100) : 0;
+  const cuenta = (k) => d.filter((v) => v.estado_mt === k).length;
+  const op = cuenta("OPERATIVO"), fu = cuenta("FUNCIONAL"), fs = cuenta("FUERA_DE_SERVICIO");
   const hab = d.reduce((n, v) => n + HABS.filter((h) => esSi(v[h.campo])).length, 0);
   const checks = total * HABS.length, pctHab = checks ? Math.round((hab / checks) * 100) : 0;
   const nProy = new Set(d.map((v) => normalizarProyecto(v.proyecto))).size;
 
   $("#kpi-total").textContent = fmtNum(total);
   $("#kpi-total-sub").textContent = S.proyecto === "__GENERAL__" ? `en ${nProy} ${nProy === 1 ? "proyecto" : "proyectos"}` : `de ${fmtNum(vehActivos().length)} activos en la flota`;
-  $("#kpi-si").textContent = fmtNum(si);
-  $("#kpi-si-bar span").style.width = `${pctOp}%`;
-  $("#kpi-si-bar").setAttribute("aria-valuenow", pctOp);
-  $("#kpi-si-sub").textContent = `${pctOp}% de los equipos`;
-  $("#kpi-no").textContent = fmtNum(no);
-  $("#kpi-no-card").classList.toggle("is-danger", no > 0);
-  $("#kpi-no-sub").textContent = no > 0 ? `${100 - pctOp}% de los equipos fuera de servicio` : "Sin equipos fuera de servicio";
+  const pctOp = total ? (100 * op) / total : 0;
+  $("#kpi-op").textContent = fmtNum(op);
+  $("#kpi-op-bar span").style.width = `${pctOp}%`;
+  $("#kpi-op-bar").setAttribute("aria-valuenow", Math.round(pctOp));
+  $("#kpi-op-sub").textContent = `${pct1(op, total)} % de la flota`;
+  $("#kpi-fu").textContent = fmtNum(fu);
+  $("#kpi-fu-card").classList.toggle("is-warning", fu > 0);
+  $("#kpi-fu-sub").textContent = `${pct1(fu, total)} % de la flota · con novedad o restricción`;
+  $("#kpi-fs").textContent = fmtNum(fs);
+  $("#kpi-fs-card").classList.toggle("is-danger", fs > 0);
+  $("#kpi-fs-sub").textContent = `${pct1(fs, total)} % de la flota`;
+  const sinEstado = total - op - fu - fs;  // no debería pasar con equipos activos; si pasa, que se vea
+  if (!hayEstadoMt() && S.vehiculos.length) {
+    ["op", "fu", "fs"].forEach((k) => { $(`#kpi-${k}`).textContent = "—"; $(`#kpi-${k}-sub`).textContent = SIN_ESTADO_MT; });
+    $("#kpi-op-bar span").style.width = "0%";
+    $("#kpi-fu-card").classList.remove("is-warning");
+    $("#kpi-fs-card").classList.remove("is-danger");
+  } else if (sinEstado > 0) $("#kpi-total-sub").textContent += ` · ${fmtNum(sinEstado)} sin estado en Mantenimiento`;
   $("#kpi-hab").textContent = `${pctHab}%`;
   const barHab = $("#kpi-hab-bar span");
   barHab.style.width = `${pctHab}%`;
@@ -554,10 +601,13 @@ function renderGraficos() {
 // Observaciones (IA en /analisis_vehiculos, con reglas locales de respaldo)
 // =====================================================================================================
 function construirResumenAnalitico(data) {
+  // Estado según Mantenimiento. no_operativos = Fuera de servicio; flota = % en servicio (operativos + funcionales),
+  // igual que la disponibilidad de Mantenimiento (Funcional trabaja).
   const total = data.length;
-  const operativos = data.filter((v) => esSi(v.operativo)).length;
-  const noOperativos = total - operativos;
-  const flotaOperativaPct = total > 0 ? Math.round((operativos / total) * 100) : 0;
+  const operativos = data.filter((v) => v.estado_mt === "OPERATIVO").length;
+  const funcionales = data.filter((v) => v.estado_mt === "FUNCIONAL").length;
+  const noOperativos = data.filter((v) => v.estado_mt === "FUERA_DE_SERVICIO").length;
+  const flotaOperativaPct = total > 0 ? Math.round(((total - noOperativos) / total) * 100) : 0;
   const conteoProyectos = new Map(), conteoSectores = new Map();
   data.forEach((v) => {
     const proyecto = normalizarProyecto(v.proyecto);
@@ -571,7 +621,8 @@ function construirResumenAnalitico(data) {
   data.forEach((v) => HABS.forEach((h) => { if (esSi(v[h.campo])) habilitados += 1; }));
   const totalChecks = total * HABS.length;
   return {
-    total, operativos, no_operativos: noOperativos, flota: flotaOperativaPct,
+    total, operativos, funcionales, no_operativos: noOperativos, flota: flotaOperativaPct,
+    pct_fuera: total > 0 ? Math.round((noOperativos / total) * 100) : 0,
     proyecto_principal: proyectoTop[0], sector_principal: sectorTop[0],
     pct_habilitaciones: totalChecks > 0 ? Math.round((habilitados / totalChecks) * 100) : 0,
     proyecto_top_cantidad: proyectoTop[1], proyecto_top_pct: total > 0 ? Math.round((proyectoTop[1] / total) * 100) : 0,
@@ -588,7 +639,7 @@ function generarConclusion(data) {
 
 async function obtenerConclusionIA(data) {
   const payload = {
-    total: data.total, operativos: data.operativos, no_operativos: data.no_operativos, flota: data.flota,
+    total: data.total, operativos: data.operativos, funcionales: data.funcionales, no_operativos: data.no_operativos, flota: data.flota,
     proyecto_principal: data.proyecto_principal, sector_principal: data.sector_principal, pct_habilitaciones: data.pct_habilitaciones,
   };
   const res = await fetch("/analisis_vehiculos", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
@@ -604,7 +655,9 @@ async function actualizarConclusiones() {
   btn.disabled = true;
   $("#obs-estado").textContent = "Generando…";
   let conclusion = generarConclusion(resumen);
-  try { conclusion = await obtenerConclusionIA(resumen); } catch { /* se conserva la conclusión local */ }
+  if (hayEstadoMt()) {  // sin estado de Mantenimiento no se le mandan ceros al análisis
+    try { conclusion = await obtenerConclusionIA(resumen); } catch { /* se conserva la conclusión local */ }
+  } else conclusion = SIN_ESTADO_MT + ".";
   $("#conclusion-main").textContent = conclusion;
   $("#obs-estado").textContent = `Generado ${fmtFecha(new Date())}`;
   btn.disabled = false;
@@ -613,9 +666,10 @@ async function actualizarConclusiones() {
 
 function renderObservaciones() {
   const d = vehActivos(), r = construirResumenAnalitico(d), items = [];
-  if (r.no_operativos > r.operativos) items.push(["bad", "alert", "Hay más equipos no operativos que operativos: activar un plan de recuperación de flota de corto plazo."]);
-  if (r.no_operativos > 0) items.push(["warn", "alert", `${r.no_operativos} ${r.no_operativos === 1 ? "equipo no operativo" : "equipos no operativos"} (${100 - r.flota}% de la flota): priorizar su vuelta a servicio.`]);
-  else items.push(["ok", "check", `Flota 100% operativa: ${r.operativos} de ${r.total} equipos en servicio.`]);
+  if (!hayEstadoMt()) items.push(["warn", "alert", `${SIN_ESTADO_MT}.`]);
+  else if (r.no_operativos > r.operativos) items.push(["bad", "alert", "Hay más equipos fuera de servicio que operativos: activar un plan de recuperación de flota de corto plazo."]);
+  if (!hayEstadoMt()) { /* ya avisado arriba */ } else if (r.no_operativos > 0) items.push(["warn", "alert", `${r.no_operativos} ${r.no_operativos === 1 ? "equipo fuera de servicio" : "equipos fuera de servicio"} (${r.pct_fuera}% de la flota): priorizar su vuelta a servicio.`]);
+  else items.push(["ok", "check", `Ningún equipo fuera de servicio: ${r.total - r.no_operativos} de ${r.total} en servicio.`]);
   const sitios = HABS.map((h) => [h.etiqueta, d.filter((v) => esSi(v[h.campo])).length]).sort((a, b) => a[1] - b[1]);
   const peor = sitios[0];
   const txtHab = `Habilitación global ${r.pct_habilitaciones}%; el sitio más bajo es ${peor[0]} (${peor[1]} de ${r.total})`;
@@ -694,9 +748,12 @@ function celda(v, c) {
     const titulo = raw ? (pend ? `${raw}\nSin estandarizar: elegí un tipo de la lista` : raw) + (v.tipo_original ? `\nAntes: ${v.tipo_original}` : "") : "Sin dato";
     return `<td title="${escapeHtml(titulo)}"><span class="cell-flex ${pend ? "tipo-pendiente" : ""}"><span class="tipo-ico">${icon(pend ? "alert" : iconoTipo(v), "i-sm")}</span><span class="trunc ${raw ? "" : "muted"}">${escapeHtml(raw || "—")}</span></span></td>`;
   }
-  if (c.k === "operativo") {
-    const si = esSi(v.operativo);
-    return `<td><span class="chip ${si ? "chip-ok" : "chip-bad"}"><span class="chip-dot"></span>${si ? "Operativo" : "No operativo"}</span></td>`;
+  if (c.k === "estado_mt") {
+    const e = ESTADO_MT[v.estado_mt];
+    if (!e) return `<td title="${esActivo(v) ? "Sin estado en Mantenimiento" : "Inactivo: no figura en Mantenimiento"}"><span class="muted">—</span></td>`;
+    const det = [`${e[0]} según Mantenimiento`, v.estado_mt_dias === null || v.estado_mt_dias === undefined ? "" : `hace ${v.estado_mt_dias} d`,
+      v.estado_mt_motivo || "", v.novedades_abiertas ? `${v.novedades_abiertas} novedad(es) abierta(s)` : "", v.ot_activas ? `${v.ot_activas} OT activa(s)` : ""].filter(Boolean).join("\n");
+    return `<td title="${escapeHtml(det)}"><span class="chip ${e[1]}"><span class="chip-dot"></span>${e[0]}</span></td>`;
   }
   if (c.hab) {
     const si = esSi(v[c.k]);
@@ -704,6 +761,22 @@ function celda(v, c) {
   }
   if (c.k === "_accion") {
     return `<td class="center"><button type="button" class="btn btn-ghost btn-icon btn-sm" data-menu-fila aria-haspopup="menu" aria-label="Acciones de ${escapeHtml(v.codigo)}">${icon("more")}</button></td>`;
+  }
+  if (c.parte) {
+    const txt = valorCelda(v, c.k);
+    let tit = txt;
+    if (c.k === "ubicacion_mt") tit = !txt ? "Sin ubicación en Mantenimiento" : v.ubicacion_mt_origen === "MANUAL"
+      ? `${txt}
+Trasladado a mano en Mantenimiento el ${fmtDia(v.ubicacion_mt_desde)}${v.ubicacion_mt_motivo ? `: ${v.ubicacion_mt_motivo}` : ""}`
+      : `${txt}
+CC del último parte (${fmtDia(v.ubicacion_mt_desde)})`;
+    else if (c.k === "ultimo_parte") tit = txt ? `Último parte diario: ${txt} (verificado o no)` : "Sin partes diarios";
+    else if (c.k === "hs_final" || c.k === "km_final") {
+      const f = v[`${c.k}_fecha`];
+      tit = txt ? `${txt} ${c.k === "hs_final" ? "h" : "km"} · parte del ${fmtDia(f)}${f && f !== v.ultimo_parte ? " (el último parte no la trae)" : ""}` : "Sin lectura en los partes";
+    }
+    const vieja = (c.k === "hs_final" || c.k === "km_final") && v[`${c.k}_fecha`] && v[`${c.k}_fecha`] !== v.ultimo_parte;
+    return `<td class="${c.right ? "right num" : ""}" title="${escapeHtml(tit)}">${txt ? `<span class="${vieja ? "muted" : ""}">${escapeHtml(txt)}</span>` : '<span class="muted">—</span>'}</td>`;
   }
   if (c.k === "sector" || c.k === "proyecto") {
     return `<td title="${escapeHtml(raw)}">${raw ? `<span class="chip">${escapeHtml(raw)}</span>` : '<span class="muted">—</span>'}</td>`;
@@ -783,7 +856,7 @@ function exportarCsv() {
     if (/^[=+@]/.test(s)) s = `'${s}`;
     return /[";\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const csv = "\uFEFF" + [[...cols.map((c) => esc(c.l)), "Activo"].join(";"), ...filas.map((v) => [...cols.map((c) => esc(c.k === "operativo" || c.hab ? valorCelda(v, c.k) : v[c.k])), esActivo(v) ? "SI" : "NO"].join(";"))].join("\r\n");
+  const csv = "\uFEFF" + [[...cols.map((c) => esc(c.l)), "Activo"].join(";"), ...filas.map((v) => [...cols.map((c) => esc(c.k === "estado_mt" || c.hab || c.k === "ultimo_parte" ? valorCelda(v, c.k) : v[c.k])), esActivo(v) ? "SI" : "NO"].join(";"))].join("\r\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
   a.download = `vehiculos_${new Date().toISOString().slice(0, 10)}.csv`;

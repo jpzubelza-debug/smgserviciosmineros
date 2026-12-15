@@ -3393,8 +3393,9 @@ def analisis(data: dict):
 def analisis_vehiculos(data: dict):
     total = float(data.get("total", 0) or 0)
     operativos = float(data.get("operativos", 0) or 0)
-    no_operativos = float(data.get("no_operativos", 0) or 0)
-    flota = float(data.get("flota", 0) or 0)
+    no_operativos = float(data.get("no_operativos", 0) or 0)  # Fuera de servicio según Mantenimiento
+    funcionales = float(data.get("funcionales", 0) or 0)
+    flota = float(data.get("flota", 0) or 0)  # % en servicio: operativos + funcionales
     proyecto_principal = str(data.get("proyecto_principal", "SIN DATO") or "SIN DATO")
     sector_principal = str(data.get("sector_principal", "SIN DATO") or "SIN DATO")
     pct_habilitaciones = float(data.get("pct_habilitaciones", 0) or 0)
@@ -3404,7 +3405,7 @@ def analisis_vehiculos(data: dict):
         if flota < 60:
             texto += "Baja disponibilidad de flota vehicular. "
         if no_operativos > operativos:
-            texto += "Hay mas equipos no operativos que operativos. "
+            texto += "Hay mas equipos fuera de servicio que operativos. "
         if pct_habilitaciones < 50:
             texto += "El nivel de habilitaciones es bajo para la demanda operativa. "
         if not texto:
@@ -3429,8 +3430,9 @@ def analisis_vehiculos(data: dict):
 
     - Total de equipos: {total}
     - Equipos operativos: {operativos}
-    - Equipos no operativos: {no_operativos}
-    - Flota operativa: {flota}%
+    - Equipos funcionales (trabajan con una novedad abierta o una restriccion): {funcionales}
+    - Equipos fuera de servicio: {no_operativos}
+    - Flota en servicio (operativos + funcionales): {flota}%
     - Proyecto con mayor concentracion: {proyecto_principal}
     - Sector con mayor concentracion: {sector_principal}
     - Nivel global de habilitaciones: {pct_habilitaciones}%
@@ -3570,6 +3572,38 @@ def advertencias_documentales(data, vehiculo_encontrado, codigo_vehiculo):
     return advertencias
 
 
+_ESTADO_MT_TEXTO = {"FUNCIONAL": "Funcional (trabaja con una novedad abierta o una restricción)",
+                    "FUERA_DE_SERVICIO": "Fuera de servicio"}
+
+
+def advertencias_mantenimiento(vehiculo_encontrado, codigo_vehiculo):
+    """Estado del vehículo en Mantenimiento (mt.estado_equipo, misma fuente que /mantenimiento#equipos).
+    Funcional o Fuera de servicio no bloquean la Orden de Salida: se advierte y quien asigna confirma.
+    Devuelve (advertencias, estado). Sin vehículo de la flota no hay estado que verificar."""
+    if vehiculo_encontrado is None:
+        return [], None
+    with get_sqlite_connection() as conn:
+        e = mt.estado_equipo(conn, vehiculo_encontrado["codigo"])
+    estado = e["estado"]
+    if estado not in _ESTADO_MT_TEXTO:
+        return [], estado
+    fmt = lambda iso: "/".join(reversed(str(iso)[:10].split("-"))) if iso else ""  # noqa: E731
+    texto = f"Vehículo {codigo_vehiculo}: figura {_ESTADO_MT_TEXTO[estado]} en Mantenimiento"
+    if e.get("estado_desde"):
+        texto += f" desde el {fmt(e['estado_desde'])}"
+    if e.get("estado_motivo"):
+        texto += f" ({e['estado_motivo']})"
+    pendientes = []
+    if e.get("novedades_abiertas"):
+        n = e["novedades_abiertas"]
+        pendientes.append(f"{n} novedad{'es' if n > 1 else ''} abierta{'s' if n > 1 else ''}")
+    if e.get("ot_activas"):
+        n = e["ot_activas"]
+        pendientes.append(f"{n} OT activa{'s' if n > 1 else ''}")
+    texto += f". {', '.join(pendientes).capitalize()}." if pendientes else "."
+    return [texto], estado
+
+
 @app.post("/recursos")
 def asignar_recursos(data: Recursos):
     with get_sqlite_connection() as conn:
@@ -3588,13 +3622,11 @@ def asignar_recursos(data: Recursos):
     codigo_vehiculo = vehiculo_ingresado.split(" - ")[0].strip()
     vehiculo_encontrado = next((v for v in vehiculos if str(v.get("codigo", "")).strip() == codigo_vehiculo), None)
 
-    if vehiculo_encontrado is not None and str(vehiculo_encontrado.get("operativo", "NO")).strip().upper() != "SI":
-        return {"error": f"El vehiculo {codigo_vehiculo} no esta operativo"}
-
-    # El estado documental no bloquea: se advierte y quien asigna confirma (ver advertencias_documentales).
+    # Ni el estado de Mantenimiento ni el documental bloquean: se advierte y quien asigna confirma.
     advertencias = advertencias_documentales(data, vehiculo_encontrado, codigo_vehiculo)
-    if advertencias and not data.confirmar_advertencias:
-        return {"advertencias": advertencias, "requiere_confirmacion": True}
+    advertencias_mt, estado_mt = advertencias_mantenimiento(vehiculo_encontrado, codigo_vehiculo)
+    if (advertencias or advertencias_mt) and not data.confirmar_advertencias:
+        return {"advertencias": advertencias, "advertencias_mantenimiento": advertencias_mt, "requiere_confirmacion": True}
 
     with get_sqlite_connection() as conn:
         chofer_ocupado = conn.execute(
@@ -3627,6 +3659,8 @@ def asignar_recursos(data: Recursos):
         recursos_data["vehiculo"] = vehiculo_ingresado
         recursos_data["vehiculo_fuera_flota"] = vehiculo_encontrado is None
         recursos_data["advertencias_documentales"] = advertencias
+        recursos_data["advertencias_mantenimiento"] = advertencias_mt
+        recursos_data["estado_mantenimiento"] = estado_mt
 
         viaje["recursos"] = recursos_data
         viaje["estado"] = "ASIGNADO"
@@ -3670,7 +3704,8 @@ def asignar_recursos(data: Recursos):
         sincronizar_gestion_operativa_asignado(conn, orden, recursos_data)
         conn.commit()
 
-    return {"mensaje": "Recursos asignados", "nro_orden": nro_orden, "advertencias": advertencias}
+    return {"mensaje": "Recursos asignados", "nro_orden": nro_orden, "advertencias": advertencias,
+            "advertencias_mantenimiento": advertencias_mt}
 
 @app.get("/imagenes/editadas/listado")
 def imagenes_editadas_listado():
@@ -12522,9 +12557,84 @@ def centros_costos_para_recursos():
     return [{"id": f["id"], "nombre": (f["nombre"] or "").strip()} for f in filas]
 
 
+def agregar_estado_mantenimiento(vehiculos):
+    """Agrega a cada vehículo su estado según Mantenimiento (Operativo / Funcional / Fuera de servicio).
+    Única fuente: mt.listar_equipos, la misma lista de /mantenimiento#equipos (consultas agrupadas, no una por equipo).
+    Los inactivos no figuran en Mantenimiento: quedan con estado_mt = None."""
+    with get_sqlite_connection() as conn:
+        estados = {e["ci"].upper(): e for e in mt.listar_equipos(conn)}
+    for v in vehiculos:
+        e = estados.get(str(v.get("codigo") or "").strip().upper())
+        v["estado_mt"] = e["estado"] if e else None
+        v["estado_mt_desde"] = e["estado_desde"] if e else None
+        v["estado_mt_dias"] = e["dias_estado"] if e else None
+        v["estado_mt_motivo"] = e["estado_motivo"] if e else None
+        v["novedades_abiertas"] = e["novedades_abiertas"] if e else 0
+        v["ot_activas"] = e["ot_activas"] if e else 0
+        # Ubicación tal como la muestra Mantenimiento › Equipos: CC del último parte o el traslado manual (p. ej. a taller) si es posterior.
+        v["ubicacion_mt"] = e["ubicacion"] if e else None
+        v["ubicacion_mt_origen"] = e["ubicacion_origen"] if e else None
+        v["ubicacion_mt_desde"] = e["ubicacion_desde"] if e else None
+        v["ubicacion_mt_motivo"] = e["ubicacion_motivo"] if e else None
+    return vehiculos
+
+
+def _numero_parte(valor):
+    try:
+        n = float(str(valor).strip().replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def agregar_ultimo_parte(vehiculos):
+    """Agrega a cada vehículo su último parte diario y las últimas lecturas de horómetro y km.
+    Toma todos los partes de horas_maquinas, verificados o no (no mira la columna control).
+    Acepta fechas aaaa-mm-dd y dd/mm/aaaa; descarta las fechas futuras (errores de carga).
+    Las lecturas salen del último parte que tiene el valor (> 0), que puede ser anterior al último parte.
+    Una sola lectura de la tabla, sin ordenar en SQL (ordenar 45 mil partes tarda más que recorrerlos)."""
+    hoy = (datetime.now(timezone.utc) - timedelta(hours=3)).strftime("%Y-%m-%d")  # hora de Argentina
+    ultimo, hs, km = {}, {}, {}
+    with get_sqlite_connection() as conn:
+        filas = conn.execute(
+            "SELECT id, UPPER(TRIM(ci)) AS ci, fecha_parte, hs_final, km_final "
+            "FROM horas_maquinas WHERE TRIM(COALESCE(ci, '')) <> ''"
+        ).fetchall()
+    for id_, ci, fecha, h, k in filas:
+        fecha = str(fecha or "").strip()
+        if re.match(r"\d{4}-[01]\d-[0-3]\d", fecha):
+            fecha = fecha[:10]
+        elif re.match(r"[0-3]\d/[01]\d/\d{4}", fecha):
+            fecha = f"{fecha[6:10]}-{fecha[3:5]}-{fecha[0:2]}"
+        else:
+            continue
+        if fecha > hoy:
+            continue
+        orden = (fecha, id_)
+        if ci not in ultimo or orden > ultimo[ci]:
+            ultimo[ci] = orden
+        for valor, destino in ((_numero_parte(h), hs), (_numero_parte(k), km)):
+            if valor is not None and (ci not in destino or orden > destino[ci][0]):
+                destino[ci] = (orden, valor)
+    for veh in vehiculos:
+        ci = str(veh.get("codigo") or "").strip().upper()
+        u, h, k = ultimo.get(ci), hs.get(ci), km.get(ci)
+        veh["ultimo_parte"] = u[0] if u else None
+        veh["hs_final"] = h[1] if h else None
+        veh["hs_final_fecha"] = h[0][0] if h else None
+        veh["km_final"] = k[1] if k else None
+        veh["km_final_fecha"] = k[0][0] if k else None
+    return vehiculos
+
+
 @app.get("/vehiculos")
-def obtener_vehiculos(incluir_inactivos: bool = False):
-    return obtener_vehiculos_data(incluir_inactivos)
+def obtener_vehiculos(incluir_inactivos: bool = False, con_estado: bool = False, con_partes: bool = False):
+    vehiculos = obtener_vehiculos_data(incluir_inactivos)
+    if con_estado:
+        agregar_estado_mantenimiento(vehiculos)
+    if con_partes:
+        agregar_ultimo_parte(vehiculos)
+    return vehiculos
 
 @app.get("/choferes")
 def obtener_choferes():

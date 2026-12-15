@@ -152,7 +152,7 @@
   const badge = (mapa, k) => { const [t, c] = mapa[k] || [k, 'b-mut']; return `<span class="chip ${CHIP[c] || 'chip-muted'}"><span class="chip-dot"></span>${esc(t)}</span>`; };
   const dias = (d) => (d === null || d === undefined ? '—' : `<span class="dias ${d >= 7 ? 'alto' : d >= 3 ? 'medio' : ''}">${d} d</span>`);
 
-  const st = { perfil: null, op: null, tab: null, filtros: { nov: 'ABIERTA', ot: 'ACTIVAS', eq: '', cfg: 'general', prev: 'estado', prevest: '', ind: '90' }, buscar: { nov: '', ot: '', eq: '', prev: '' } };
+  const st = { perfil: null, op: null, tab: null, filtros: { nov: 'ABIERTA', ot: 'ACTIVAS', eq: '', cfg: 'general', prev: 'estado', prevest: '', ind: '90', equbi: '' }, buscar: { nov: '', ot: '', eq: '', prev: '' } };
 
   const toast = (m, err = false) => SMG.toast(m, err ? 'error' : 'ok');
   async function api(path, opts = {}) {
@@ -1066,14 +1066,27 @@
       $('vista').innerHTML = `${cabecera('Equipos', 'Estado, ubicación y actividad de la flota')}
         <div class="kpis" id="eq-kpis"></div>
         <div class="card"><div class="toolbar">${chips('eq', [['', 'Todos'], ['OPERATIVO', 'Operativos'], ['FUNCIONAL', 'Funcionales'], ['FUERA_DE_SERVICIO', 'Fuera de servicio']])}
+          <select class="input" id="eq-ubi" style="width:auto" aria-label="Filtrar por ubicación"><option value="">Todas las ubicaciones</option></select>
           ${buscador('eq', 'Buscar equipo, tipo, ubicación…')}</div>${listaHtml()}</div>`;
       enlazarBarra('eq', () => pintarEquipos(true));
       st.equipos = await api(`${API}/equipos`);
-      kpisEquipos();
+      const sel = $('eq-ubi');
+      if (sel) {
+        const ubis = [...new Set(st.equipos.map((e) => e.ubicacion).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+        const sinUbi = st.equipos.some((e) => !e.ubicacion);
+        sel.innerHTML += ubis.map((u) => `<option value="${esc(u)}">${esc(u)}</option>`).join('') + (sinUbi ? '<option value="__SIN__">Sin ubicación</option>' : '');
+        if (st.filtros.equbi && !(ubis.includes(st.filtros.equbi) || (st.filtros.equbi === '__SIN__' && sinUbi))) st.filtros.equbi = '';
+        sel.value = st.filtros.equbi;
+        sel.addEventListener('change', () => { st.filtros.equbi = sel.value; pintarEquipos(true); });
+      }
     } else {
       $('vista').querySelectorAll('[data-f="eq"]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === st.filtros.eq)));
     }
-    const filas = st.equipos.filter((e) => (!st.filtros.eq || e.estado === st.filtros.eq) && coincide([e.display, e.tipo, e.ubicacion], st.buscar.eq));
+    const ubi = st.filtros.equbi;
+    // Ubicación y búsqueda acotan también los indicadores; el estado solo la tabla.
+    const base = st.equipos.filter((e) => (!ubi || (ubi === '__SIN__' ? !e.ubicacion : e.ubicacion === ubi)) && coincide([e.display, e.tipo, e.ubicacion], st.buscar.eq));
+    const filas = base.filter((e) => !st.filtros.eq || e.estado === st.filtros.eq);
+    kpisEquipos(base, Boolean(ubi || st.buscar.eq));
     const origen = (e) => (e.ubicacion_origen === 'PARTE' ? `Parte ${fecha(e.ubicacion_desde)}` : e.ubicacion_origen === 'MANUAL' ? `Manual ${fecha(e.ubicacion_desde)}` : '<span class="muted">Sin partes</span>');
     if (!$('tabla')) return; // se cambió de pestaña mientras cargaba
     $('tabla').innerHTML = filas.length ? `<table class="mt-tbl"><thead><tr><th>Equipo</th><th>Tipo</th><th>Ubicación</th><th>Fuente</th><th>Estado</th><th>Desde</th>
@@ -1086,15 +1099,16 @@
     $('tabla').querySelectorAll('tr[data-ci]').forEach((tr) => tr.addEventListener('click', () => abrirEquipo(tr.dataset.ci)));
   }
 
-  function kpisEquipos() {
+  function kpisEquipos(lista = st.equipos, filtrado = false) {
     const el = $('eq-kpis');
     if (!el) return;
-    const total = st.equipos.length || 1;
-    const de = (k) => st.equipos.filter((e) => e.estado === k);
+    const total = lista.length || 1;
+    const de = (k) => lista.filter((e) => e.estado === k);
+    const alcance = filtrado ? `de los ${lista.length} equipos filtrados` : 'de la flota';
     const op = de('OPERATIVO').length; const fu = de('FUNCIONAL').length; const fs = de('FUERA_DE_SERVICIO');
     el.innerHTML = `<div class="card kpi"><div class="kpi-label">Operativos</div><div class="kpi-value">${op}</div>
-        <div class="meter"><span style="width:${(100 * op) / total}%;background:var(--success)"></span></div><div class="kpi-sub">${num((100 * op) / total, 1)} % de la flota</div></div>
-      <div class="card kpi ${fu ? 'is-warning' : ''}"><div class="kpi-label">Funcionales</div><div class="kpi-value">${fu}</div><div class="kpi-sub">Trabajan con una novedad abierta o una restricción</div></div>
+        <div class="meter"><span style="width:${(100 * op) / total}%;background:var(--success)"></span></div><div class="kpi-sub">${num((100 * op) / total, 1)} % ${alcance}</div></div>
+      <div class="card kpi ${fu ? 'is-warning' : ''}"><div class="kpi-label">Funcionales</div><div class="kpi-value">${fu}</div><div class="kpi-sub">${fu ? `${num((100 * fu) / total, 1)} % ${alcance}` : 'Trabajan con una novedad abierta o una restricción'}</div></div>
       <div class="card kpi ${fs.length ? 'is-danger' : ''}"><div class="kpi-label">Fuera de servicio</div><div class="kpi-value">${fs.length}</div>
         <div class="kpi-sub">${fs.length ? `${fs.slice(0, 5).map((e) => esc(e.ci)).join(' · ')}${fs.length > 5 ? ' …' : ''}` : 'Ninguno'}</div></div>`;
   }

@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/ui/app.css">
   <script src="/ui/shell.js"></script>
   <style>
-    /* Advertencias de estado documental: una por renglón en el diálogo de confirmación. */
+    /* Advertencias (Mantenimiento y estado documental): una por renglón en el diálogo de confirmación. */
     #confirm-text { white-space: pre-line; }
   </style>
 </head>
@@ -449,17 +449,23 @@ async function procesarAsignacionRecursos() {
 
     let result = await enviar();
 
-    // Estado documental: no bloquea. Se muestran las advertencias y quien asigna decide si sigue.
+    // Estado en Mantenimiento y estado documental: no bloquean. Se muestran las advertencias y quien asigna decide si sigue.
     if (result.requiere_confirmacion) {
-      const lista = (result.advertencias || []).map(a => `• ${a}`).join("\n");
+      const mto = result.advertencias_mantenimiento || [];
+      const doc = result.advertencias || [];
+      const partes = [];
+      if (mto.length) partes.push(`MANTENIMIENTO\n${mto.map(a => `• ${a}`).join("\n")}\nVerificá con Mantenimiento que el vehículo pueda hacer el viaje.`);
+      if (doc.length) partes.push(`ESTADO DOCUMENTAL\n${doc.map(a => `• ${a}`).join("\n")}\nHay que corregir y verificar el estado documental de estos recursos (Logística › Control documental).`);
       const seguir = await SMG.confirmar(
-        "Advertencia: estado documental",
-        `${lista}\n\nSe puede asignar igual, pero hay que corregir y verificar el estado documental de estos recursos (Logística › Control documental).`,
-        { ok: "Asignar igual" }
+        "ADVERTENCIA",
+        `${partes.join("\n\n")}\n\nSe puede asignar igual.`,
+        { ok: "Asignar igual", peligro: mto.length > 0 }
       );
       if (!seguir) {
         mensaje.className = "field-error";
-        mensaje.textContent = "Asignación cancelada: revisá el estado documental o elegí otros recursos.";
+        mensaje.textContent = mto.length
+          ? "Asignación cancelada: revisá el estado del vehículo en Mantenimiento o elegí otro."
+          : "Asignación cancelada: revisá el estado documental o elegí otros recursos.";
         return;
       }
       data.confirmar_advertencias = true;
@@ -473,8 +479,10 @@ async function procesarAsignacionRecursos() {
     }
 
     const advertencias = result.advertencias || [];
-    mensaje.className = advertencias.length ? "help is-warning-text" : "help";
+    const advMto = result.advertencias_mantenimiento || [];
+    mensaje.className = advertencias.length || advMto.length ? "help is-warning-text" : "help";
     mensaje.textContent = `Recursos asignados correctamente. Orden generada: ${result.nro_orden || "SIN NUMERO"}` +
+      (advMto.length ? `. ADVERTENCIA: el vehículo no figura Operativo en Mantenimiento.` : "") +
       (advertencias.length ? `. Con ${advertencias.length} advertencia${advertencias.length > 1 ? "s" : ""} de estado documental: corregí y verificá antes del viaje.` : "");
     generarPDF(data, result.nro_orden);
     document.getElementById("form").reset();
