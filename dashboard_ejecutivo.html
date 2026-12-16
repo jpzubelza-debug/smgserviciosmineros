@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="google" content="notranslate">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard ejecutivo · SMG</title>
+  <link rel="icon" href="/Imagenes/smg-icono-192.png">
+  <link rel="stylesheet" href="/ui/app.css">
+  <script src="/ui/shell.js"></script>
+  <style>
+    /* Solo del Dashboard ejecutivo: el resto (KPIs, cards, meters, tabla) viene de /ui/app.css */
+    .de-periodo { display: flex; align-items: end; gap: var(--s3); flex-wrap: wrap; padding: var(--s3) var(--s4); }
+    .de-periodo .field { min-width: 150px; }
+    .de-periodo .de-rango { display: flex; gap: var(--s3); }
+    .de-periodo .de-rango[hidden] { display: none; }
+    .kpi-value .de-mon { display: block; }
+    .kpi-value .de-mon + .de-mon { font-size: 18px; margin-top: 2px; }
+    .de-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+    @media (max-width: 1100px) { .de-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; } }
+    @media (max-width: 380px) { .de-kpis { grid-template-columns: 1fr !important; } }
+    .de-delta-up, .de-delta-down { white-space: nowrap; }
+    .de-delta-up { color: var(--success-text); }
+    .de-delta-down { color: var(--danger-text); }
+
+    .de-alertas { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+    .de-alerta { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: var(--s3); align-items: center; padding: var(--s3) 0; border-top: 1px solid var(--border); }
+    .de-alerta:first-child { border-top: 0; padding-top: 0; }
+    .de-alerta > .i { width: 18px; height: 18px; }
+    .de-alerta.is-critico > .i { color: var(--danger-text); }
+    .de-alerta.is-aviso > .i { color: var(--warning-text); }
+    .de-alerta-tit { font-weight: 500; display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
+    .de-alerta-det { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+    .de-ok { display: flex; gap: var(--s2); align-items: center; color: var(--success-text); }
+
+    .de-moneda { font-size: var(--fs-label); color: var(--text-muted); font-weight: 600; margin: var(--s3) 0 var(--s2); }
+    .de-moneda:first-child { margin-top: 0; }
+    .meter.meter-stack > span + span { margin-left: 2px; }   /* separación de 2px entre segmentos */
+    .seg-op { background: var(--success) !important; }
+    .seg-fn { background: var(--warning) !important; }
+    .seg-fs { background: var(--danger) !important; }
+    .seg-corr { background: var(--accent) !important; }
+    .seg-prev { background: #A78BFA !important; }
+    [data-theme="light"] .seg-prev { background: #7C3AED !important; }
+    .legend .seg-op, .legend .seg-fn, .legend .seg-fs, .legend .seg-corr, .legend .seg-prev { display: inline-block; }
+
+    .de-tabla { max-height: 320px; min-height: 0; border-top: 0; }
+    .de-tabla .tbl { min-width: 520px; }
+    .de-tabla .tbl tbody tr { cursor: default; }
+    .de-saldo { display: flex; align-items: center; gap: var(--s2); }
+    .de-saldo .meter { flex: 1; min-width: 40px; }
+    .de-nota { color: var(--text-faint); font-size: 11px; margin-top: var(--s3); }
+  </style>
+</head>
+
+<body data-titulo="Resumen ejecutivo">
+<div class="app">
+  <aside class="sidebar" id="sidebar" aria-label="Navegación principal"></aside>
+  <div class="main">
+    <header class="topbar" id="topbar"></header>
+
+    <main class="content" id="contenido">
+      <div class="page-head">
+        <div>
+          <h1>Dashboard ejecutivo</h1>
+          <p class="page-sub" id="sub">Producción, certificación, flota, dotación y compras en una sola pantalla</p>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn btn-sm" id="btn-actualizar"><svg class="i i-sm"><use href="#i-refresh"/></svg>Actualizar</button>
+        </div>
+      </div>
+
+      <!-- ============================== Período ============================== -->
+      <section class="card" aria-label="Período">
+        <form class="de-periodo" id="form-periodo" novalidate autocomplete="off">
+          <label class="field">Período
+            <select id="f-periodo" class="select">
+              <option value="mes">Este mes</option>
+              <option value="mes_anterior">Mes anterior</option>
+              <option value="trimestre">Últimos 3 meses</option>
+              <option value="anio">Año en curso</option>
+              <option value="personalizado">Personalizado</option>
+            </select>
+          </label>
+          <div class="de-rango" id="rango" hidden>
+            <label class="field">Desde<input id="f-desde" class="input" type="date"></label>
+            <label class="field">Hasta<input id="f-hasta" class="input" type="date"></label>
+            <div class="field"><span>&nbsp;</span><button type="submit" class="btn btn-primary btn-sm">Aplicar</button></div>
+          </div>
+          <span class="help" id="periodo-txt"></span>
+        </form>
+      </section>
+
+      <!-- ============================== KPIs ============================== -->
+      <section class="kpis de-kpis" aria-label="Indicadores">
+        <article class="card kpi" id="k-horas"><span class="kpi-label">Horas producidas</span><span class="kpi-value">—</span><span class="kpi-sub">&nbsp;</span><a class="kpi-link" href="/operaciones#partes">Partes diarios</a></article>
+        <article class="card kpi" id="k-cert"><span class="kpi-label">Certificado a facturar</span><span class="kpi-value">—</span><span class="kpi-sub">&nbsp;</span><a class="kpi-link" href="/operaciones#actas">Actas y certificados</a></article>
+        <article class="card kpi" id="k-control"><span class="kpi-label">Horas sin controlar</span><span class="kpi-value">—</span><span class="kpi-sub">&nbsp;</span><a class="kpi-link" href="/operaciones#partes">Controlar partes</a></article>
+        <article class="card kpi" id="k-flota"><span class="kpi-label">Disponibilidad de flota</span><span class="kpi-value">—</span><span class="kpi-sub">&nbsp;</span><a class="kpi-link" href="/mantenimiento#equipos">Equipos</a></article>
+        <article class="card kpi" id="k-dot"><span class="kpi-label">Dotación cubierta hoy</span><span class="kpi-value">—</span><span class="kpi-sub">&nbsp;</span><a class="kpi-link" href="/operaciones#tarja">Tarja general</a></article>
+        <article class="card kpi" id="k-compras"><span class="kpi-label">Compras emitidas</span><span class="kpi-value">—</span><span class="kpi-sub">&nbsp;</span><a class="kpi-link" href="/compras#ordenes">Órdenes de compra</a></article>
+      </section>
+
+      <!-- ============================== Alertas ============================== -->
+      <section class="card" aria-label="Alertas">
+        <div class="card-head"><h2 class="card-title"><svg class="i i-sm"><use href="#i-bell"/></svg>Requiere atención</h2><span class="help" id="alertas-help"></span></div>
+        <div class="card-body" id="alertas"></div>
+      </section>
+
+      <!-- ============================== Gráficos ============================== -->
+      <section class="grid-cards grid-cards-4" aria-label="Gráficos">
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">Horas producidas por mes</h2><span class="help">Últimos 12 meses</span></div>
+          <div class="card-body" id="g-horas-mes"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">Horas por centro de costos</h2><span class="help" id="g-centros-help"></span></div>
+          <div class="card-body" id="g-centros"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">Certificado por mes</h2><span class="help">Últimos 12 meses · total a facturar</span></div>
+          <div class="card-body" id="g-cert-mes"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">Disponibilidad por proyecto</h2><span class="help">Estado actual de Mantenimiento</span></div>
+          <div class="card-body" id="g-flota"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">Costo de mantenimiento por mes</h2><span class="help" id="g-mto-help"></span></div>
+          <div class="card-body" id="g-mto"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">Saldo de órdenes de compra de clientes</h2><span class="help" id="g-oc-help"></span></div>
+          <div class="card-body" id="g-oc"></div>
+        </article>
+      </section>
+    </main>
+  </div>
+</div>
+
+<script>
+"use strict";
+const { $, $$, fmtNum, fmtDia, escapeHtml, icon, prefs, pedirJson, toast } = window.SMG;
+
+const MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const mesLabel = (k) => { const [a, m] = String(k).split("-"); return `${MESES[+m - 1]} ${a.slice(2)}`; };
+const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const horas = (v) => `${fmtNum(v)} h`;
+const monto = (mon, v) => `${mon} ${fmtNum(v)}`;
+const pct = (v) => (v == null ? "—" : `${fmtNum(v, v % 1 ? 1 : 0)} %`);
+const vacio = (titulo, texto = "") => `<div class="empty-state">${icon("bar-chart")}<b>${escapeHtml(titulo)}</b>${escapeHtml(texto)}</div>`;
+
+// ---------------------------------------------------------------- período
+function rango(tipo) {
+  const hoy = new Date();
+  const y = hoy.getFullYear(), m = hoy.getMonth();
+  switch (tipo) {
+    case "mes_anterior": return [iso(new Date(y, m - 1, 1)), iso(new Date(y, m, 0))];
+    case "trimestre": return [iso(new Date(y, m - 2, 1)), iso(hoy)];
+    case "anio": return [iso(new Date(y, 0, 1)), iso(hoy)];
+    case "personalizado": return [$("#f-desde").value, $("#f-hasta").value];
+    default: return [iso(new Date(y, m, 1)), iso(hoy)];
+  }
+}
+
+function setKpi(id, valorHtml, sub, estado = "") {
+  const k = $(`#${id}`);
+  k.classList.remove("is-danger", "is-warning", "is-muted");
+  if (estado) k.classList.add(`is-${estado}`);
+  k.querySelector(".kpi-value").innerHTML = valorHtml;
+  k.querySelector(".kpi-sub").innerHTML = sub || "&nbsp;";
+}
+
+function delta(actual, anterior) {
+  if (!anterior) return "";
+  const d = ((actual - anterior) / anterior) * 100;
+  const cls = d >= 0 ? "de-delta-up" : "de-delta-down";
+  return ` · <span class="${cls}">${d >= 0 ? "+" : "−"}${fmtNum(Math.abs(d), 1)} %</span>`;
+}
+
+// ---------------------------------------------------------------- KPIs
+function pintarKpis(r) {
+  const p = r.produccion;
+  setKpi("k-horas", escapeHtml(horas(p.horas)),
+    `${fmtNum(p.partes)} partes · ${fmtNum(p.equipos)} equipos${delta(p.horas, p.horas_anterior)} vs. período anterior`);
+
+  const cert = Object.entries(r.certificacion.por_moneda);
+  const certAnt = r.certificacion.por_moneda_anterior;
+  setKpi("k-cert",
+    cert.length ? cert.map(([mon, x]) => `<span class="de-mon">${escapeHtml(monto(mon, x.total))}</span>`).join("") : "—",
+    cert.length ? cert.map(([mon, x]) => `${x.cantidad} ${x.cantidad === 1 ? "certificado" : "certificados"} en ${mon}${delta(x.total, (certAnt[mon] || {}).total)}`).join(" · ")
+      : "Sin certificados emitidos en el período", cert.length ? "" : "muted");
+
+  setKpi("k-control", escapeHtml(horas(p.horas_sin_control)),
+    p.partes_sin_control ? `${fmtNum(p.partes_sin_control)} partes del período: no entran en un certificado hasta controlarse` : "Todos los partes del período están controlados",
+    p.horas_sin_control > 0 ? "warning" : "");
+
+  const f = r.flota;
+  const fs = f.estados.FUERA_DE_SERVICIO || 0;
+  setKpi("k-flota", escapeHtml(pct(f.disponibilidad)),
+    `${fs} fuera de servicio de ${f.total} equipos · ${f.ot_activas} OT abiertas`,
+    f.disponibilidad == null ? "muted" : f.disponibilidad < 80 ? "danger" : f.disponibilidad < 90 ? "warning" : "");
+
+  const d = r.dotacion;
+  setKpi("k-dot", escapeHtml(pct(d.cobertura)),
+    d.requerido ? (d.faltante ? `Faltan ${d.faltante} de ${d.requerido} puestos requeridos` : `${d.requerido} puestos requeridos, todos cubiertos`)
+      : "No hay centros con dotación requerida cargada",
+    d.cobertura == null ? "muted" : d.cobertura < 80 ? "danger" : d.cobertura < 100 ? "warning" : "");
+
+  const c = r.compras;
+  const partes = [["ARS", c.ars], ["USD", c.usd]].filter(([, x]) => x.cantidad);
+  const cant = c.ars.cantidad + c.usd.cantidad;
+  setKpi("k-compras",
+    partes.length ? partes.map(([mon, x]) => `<span class="de-mon">${escapeHtml(monto(mon, x.total))}</span>`).join("") : "—",
+    `${cant} ${cant === 1 ? "OC emitida" : "OC emitidas"} (neto sin IVA)${c.solicitudes_en_revision ? ` · ${c.solicitudes_en_revision} solicitudes en revisión` : ""}`,
+    partes.length ? "" : "muted");
+}
+
+// ---------------------------------------------------------------- alertas
+function pintarAlertas(lista) {
+  const criticas = lista.filter((a) => a.nivel === "critico").length;
+  $("#alertas-help").textContent = lista.length ? `${lista.length} ${lista.length === 1 ? "alerta" : "alertas"}${criticas ? ` · ${criticas} críticas` : ""}` : "";
+  if (!lista.length) {
+    $("#alertas").innerHTML = `<div class="de-ok">${icon("check")}Nada pendiente: flota, preventivo, partes, dotación y OC de clientes en orden.</div>`;
+    return;
+  }
+  $("#alertas").innerHTML = `<ul class="de-alertas">${lista.map((a) => `
+    <li class="de-alerta is-${a.nivel}">
+      ${icon(a.nivel === "critico" ? "alert" : "info")}
+      <div><div class="de-alerta-tit"><span class="chip ${a.nivel === "critico" ? "chip-bad" : "chip-warn"}">${a.nivel === "critico" ? "Crítico" : "Aviso"}</span>
+        <span class="chip chip-muted">${escapeHtml(a.area)}</span>${escapeHtml(a.titulo)}</div>
+        <div class="de-alerta-det">${escapeHtml(a.detalle)}</div></div>
+      <a class="btn btn-sm btn-ghost" href="${escapeHtml(a.href)}">Ver${icon("right", "i-sm")}</a>
+    </li>`).join("")}</ul>`;
+}
+
+// ---------------------------------------------------------------- gráficos (barras horizontales del design system)
+function barras(filas, { fmt, label = (x) => x, max = null }) {
+  const tope = max ?? Math.max(...filas.map((r) => Math.abs(r.valor)), 1);
+  return `<div class="meters meters-wide">${filas.map((r) => {
+    const et = label(r.etiqueta);
+    return `<div class="meter-row" title="${escapeHtml(`${et}: ${fmt(r.valor)}`)}">
+      <span class="meter-label">${escapeHtml(et)}</span>
+      <div class="meter"><span style="width:${((Math.abs(r.valor) / tope) * 100).toFixed(1)}%"></span></div>
+      <span class="meter-val num">${escapeHtml(fmt(r.valor))}</span></div>`;
+  }).join("")}</div>`;
+}
+
+function apilada(segmentos, tope) {
+  return `<div class="meter meter-stack">${segmentos.filter((s) => s.valor > 0).map((s) =>
+    `<span class="${s.cls}" style="width:${((s.valor / tope) * 100).toFixed(2)}%"></span>`).join("")}</div>`;
+}
+
+function pintarGraficos(r) {
+  const p = r.produccion;
+  $("#g-horas-mes").innerHTML = p.horas_por_mes.some((x) => x.horas)
+    ? barras(p.horas_por_mes.map((x) => ({ etiqueta: x.mes, valor: x.horas })), { fmt: horas, label: mesLabel })
+    : vacio("Sin partes en los últimos 12 meses");
+
+  const TOP = 10;
+  const centros = p.horas_por_centro;
+  $("#g-centros-help").textContent = centros.length > TOP ? `${TOP} de ${centros.length} · período` : "Período";
+  $("#g-centros").innerHTML = centros.length
+    ? barras(centros.slice(0, TOP).map((x) => ({ etiqueta: x.centro, valor: x.horas })), { fmt: horas })
+    : vacio("Sin partes en el período", "Probá con otro período.");
+
+  const cm = Object.entries(r.certificacion.por_mes).filter(([, serie]) => serie.some((x) => x.total));
+  $("#g-cert-mes").innerHTML = cm.length
+    ? cm.map(([mon, serie]) => `${cm.length > 1 ? `<div class="de-moneda">${escapeHtml(mon)}</div>` : ""}${
+      barras(serie.map((x) => ({ etiqueta: x.mes, valor: x.total })), { fmt: (v) => monto(mon, v), label: mesLabel })}`).join("")
+    : vacio("Sin certificados emitidos en los últimos 12 meses");
+
+  const fl = r.flota.por_proyecto;
+  $("#g-flota").innerHTML = fl.length ? `<div class="meters meters-wide">${fl.map((x) => {
+    const op = x.OPERATIVO || 0, fn = x.FUNCIONAL || 0, fs = x.FUERA_DE_SERVICIO || 0;
+    const tit = `${x.proyecto}: ${op} operativos, ${fn} funcionales con observaciones, ${fs} fuera de servicio`;
+    return `<div class="meter-row" title="${escapeHtml(tit)}"><span class="meter-label">${escapeHtml(x.proyecto)}</span>
+      ${apilada([{ cls: "seg-op", valor: op }, { cls: "seg-fn", valor: fn }, { cls: "seg-fs", valor: fs }], x.total)}
+      <span class="meter-val num">${escapeHtml(pct(x.disponibilidad))} · ${x.total - fs}/${x.total}</span></div>`;
+  }).join("")}</div>
+    <div class="legend"><span><i class="seg-op"></i>Operativo</span><span><i class="seg-fn"></i>Funcional con observaciones</span><span><i class="seg-fs"></i>Fuera de servicio</span></div>`
+    : vacio("Sin equipos activos");
+
+  const mt = r.mantenimiento;
+  const mon = mt.moneda || "";
+  $("#g-mto-help").textContent = `Últimos 12 meses · OT finalizadas · total ${monto(mon, mt.costo_total)}`;
+  const meses = mt.costo_mensual;
+  const tope = Math.max(...meses.map((x) => x.correctivo + x.preventivo), 1);
+  $("#g-mto").innerHTML = meses.some((x) => x.correctivo + x.preventivo) ? `<div class="meters meters-wide">${meses.map((x) => {
+    const tot = x.correctivo + x.preventivo;
+    const tit = `${mesLabel(x.mes)}: correctivo ${monto(mon, x.correctivo)} · preventivo ${monto(mon, x.preventivo)}`;
+    return `<div class="meter-row" title="${escapeHtml(tit)}"><span class="meter-label">${escapeHtml(mesLabel(x.mes))}</span>
+      ${apilada([{ cls: "seg-corr", valor: x.correctivo }, { cls: "seg-prev", valor: x.preventivo }], tope)}
+      <span class="meter-val num">${escapeHtml(monto(mon, tot))}</span></div>`;
+  }).join("")}</div>
+    <div class="legend"><span><i class="seg-corr"></i>Correctivo ${escapeHtml(monto(mon, mt.costo_correctivo))}</span><span><i class="seg-prev"></i>Preventivo ${escapeHtml(monto(mon, mt.costo_preventivo))}</span>${
+      mt.dias_medio_ot != null ? `<span>Duración media de OT: ${fmtNum(mt.dias_medio_ot, 1)} días</span>` : ""}</div>`
+    : vacio("Sin OT finalizadas con costo en los últimos 12 meses");
+
+  const ocs = r.ordenes_cliente.filter((o) => o.monto > 0).sort((a, b) => (a.pct_saldo ?? 1) - (b.pct_saldo ?? 1));
+  $("#g-oc-help").textContent = ocs.length ? `${ocs.length} ${ocs.length === 1 ? "OC" : "OC"} · saldo según el último certificado emitido` : "";
+  $("#g-oc").innerHTML = ocs.length ? `<div class="table-wrap de-tabla"><table class="tbl">
+      <colgroup><col style="width:84px"><col><col style="width:118px"><col style="width:108px"><col style="width:100px"></colgroup>
+      <thead><tr><th>OC</th><th>Cliente</th><th class="right">Saldo</th><th>Restante</th><th>Vence</th></tr></thead>
+      <tbody>${ocs.map((o) => {
+        const venc = o.dias_vence != null && o.dias_vence < 0;
+        return `<tr title="${escapeHtml(`${o.oc} · ${o.cliente || o.centro} · monto ${monto(o.moneda, o.monto)}`)}">
+          <td>${escapeHtml(o.oc)}</td><td>${escapeHtml(o.cliente || o.centro || "—")}</td>
+          <td class="right num">${escapeHtml(monto(o.moneda, o.saldo))}</td>
+          <td><div class="de-saldo"><div class="meter"><span style="width:${((o.pct_saldo ?? 0) * 100).toFixed(1)}%"></span></div><span class="num muted">${pct(Math.round((o.pct_saldo ?? 0) * 100))}</span></div></td>
+          <td class="${venc && o.saldo > 0 ? "de-delta-down" : ""}">${o.vencimiento ? escapeHtml(fmtDia(o.vencimiento)) : "—"}</td></tr>`;
+      }).join("")}</tbody></table></div>`
+    : vacio("Sin órdenes de compra de clientes cargadas");
+}
+
+// ---------------------------------------------------------------- carga
+let pedido = 0;
+async function cargar() {
+  const tipo = $("#f-periodo").value;
+  const [desde, hasta] = rango(tipo);
+  if (!desde || !hasta) { toast("Elegí las dos fechas del período", "error"); return; }
+  const n = ++pedido;
+  $$(".kpi .kpi-value").forEach((el) => { el.innerHTML = '<span class="skel" style="width:60%"></span>'; });
+  try {
+    const r = await pedirJson(`/api/ejecutivo/resumen?desde=${desde}&hasta=${hasta}`);
+    if (n !== pedido) return;
+    $("#periodo-txt").textContent = `Del ${fmtDia(r.desde)} al ${fmtDia(r.hasta)} · comparado con ${fmtDia(r.desde_anterior)} al ${fmtDia(r.hasta_anterior)}`;
+    $("#sub").textContent = `Datos al ${fmtDia(r.hoy)} · flota, dotación y alertas muestran el estado de hoy`;
+    pintarKpis(r);
+    pintarAlertas(r.alertas);
+    pintarGraficos(r);
+  } catch (e) {
+    if (n !== pedido) return;
+    toast(e.message || "No se pudo cargar el dashboard", "error");
+  }
+}
+
+$("#f-periodo").addEventListener("change", () => {
+  const tipo = $("#f-periodo").value;
+  prefs.set("ejecutivo.periodo", tipo);
+  $("#rango").hidden = tipo !== "personalizado";
+  if (tipo === "personalizado") {
+    if (!$("#f-desde").value) [$("#f-desde").value, $("#f-hasta").value] = rango("mes");
+    return;
+  }
+  cargar();
+});
+$("#form-periodo").addEventListener("submit", (e) => { e.preventDefault(); cargar(); });
+$("#btn-actualizar").addEventListener("click", cargar);
+
+const guardado = prefs.get("ejecutivo.periodo", "mes");
+$("#f-periodo").value = guardado === "personalizado" ? "mes" : guardado;
+cargar();
+</script>
+</body>
+</html>

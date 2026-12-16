@@ -248,6 +248,12 @@
       { k: "accesos", l: "Historial de accesos", href: "/administracion#accesos", i: "history" },
     ] },
   ];
+  // Dashboard ejecutivo: una sola página; el permiso es el del módulo (no tiene paneles).
+  const NAV_EJECUTIVO = [
+    { seccion: "General", items: [
+      { k: "resumen", l: "Resumen ejecutivo", href: "/dashboard_ejecutivo", i: "dashboard" },
+    ] },
+  ];
   const MODULOS = [
     { k: "logistica", l: "Logística", i: "truck", nav: NAV, adminTodo: true },
     { k: "compras", l: "Compras", i: "cart", nav: NAV_COMPRAS, adminTodo: false },
@@ -256,6 +262,7 @@
     { k: "mantenimiento", l: "Mantenimiento", i: "wrench", nav: NAV_MANTENIMIENTO, adminTodo: false },
     { k: "facturacion", l: "Facturación", i: "receipt", nav: NAV_FACTURACION, adminTodo: true, sinPaneles: true },
     { k: "rrhh", l: "Recursos humanos", i: "users", nav: NAV_RRHH, adminTodo: false, soloContexto: true },
+    { k: "dashboard_ejecutivo", l: "Dashboard ejecutivo", i: "bar-chart", nav: NAV_EJECUTIVO, adminTodo: true, sinPaneles: true },
     { k: "administracion", l: "Administración", i: "settings", nav: NAV_ADMINISTRACION, adminTodo: true, sinPaneles: true },
   ];
   // Módulo pedido por la URL (?modulo=rrhh): la página se muestra dentro de ese módulo aunque pertenezca a otro.

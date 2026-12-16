@@ -21352,3 +21352,35 @@ async def vehiculos_tipo_modificar(request: Request, tipo_id: int):
     _requiere_accion(request, "logistica", "vehiculos", "tipos_equipo")
     datos = await _am_json(request)
     return _mt_ejecutar(lambda conn: mck.guardar_tipo(conn, datos, tipo_id))
+
+
+# ============================================================================
+# Dashboard ejecutivo: indicadores de todos los módulos en una sola pantalla (solo lectura).
+# Lógica en dashboard_ejecutivo.py; pantalla en dashboard_ejecutivo.html. Lo ve quien tiene el módulo dashboard_ejecutivo.
+# ============================================================================
+import dashboard_ejecutivo as dej  # noqa: E402
+
+DASHBOARD_EJECUTIVO_PATH = os.path.join(BASE_DIR, "dashboard_ejecutivo.html")
+
+
+@app.get("/dashboard_ejecutivo", response_class=HTMLResponse)
+def dashboard_ejecutivo_view(request: Request):
+    try:
+        _requiere_modulo(request, dej.MODULO)
+    except HTTPException:
+        return RedirectResponse("/", status_code=302)
+    return _leer_html(DASHBOARD_EJECUTIVO_PATH)
+
+
+@app.get("/api/ejecutivo/resumen")
+def dashboard_ejecutivo_resumen(request: Request, desde: str = "", hasta: str = ""):
+    _requiere_modulo(request, dej.MODULO)
+    conn = get_sqlite_connection()
+    try:
+        return dej.resumen(conn, desde or None, hasta or None)
+    except dej.EjecutivoError as exc:
+        return JSONResponse({"detail": exc.mensaje}, status_code=422)
+    except sqlite3.Error as exc:
+        return JSONResponse({"detail": f"Error de base de datos: {exc}"}, status_code=500)
+    finally:
+        conn.close()
