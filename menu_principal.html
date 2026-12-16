@@ -383,9 +383,9 @@
       {
         key: "rrhh",
         titulo: "Recursos humanos",
-        descripcion: "Módulo de gestión de personal y administración de habilitaciones.",
-        href: "",
-        habilitado: false,
+        descripcion: "Personal, control documental, gestión operativa y tarja general.",
+        href: "/personal_form?modulo=rrhh",
+        habilitado: true,
       },
       {
         key: "mantenimiento",
@@ -427,7 +427,20 @@
       ["gestion_operativa", "/gestion_operativa"],
     ];
 
+    // RRHH usa los permisos de cada pantalla en su módulo de origen: entra por la primera habilitada.
+    const PANELES_RRHH = [
+      ["logistica", "personal", "/personal_form?modulo=rrhh"],
+      ["logistica", "gestion_operativa", "/gestion_operativa?modulo=rrhh"],
+      ["operaciones", "tarja_general", "/operaciones?modulo=rrhh#tarja"],
+    ];
+
     function resolverDestinoModulo(modulo, me) {
+      const esAdmin = String(me?.tipo_usuario || "").toUpperCase() === "ADMINISTRADOR" || !!me?.es_desarrollador;
+      if (modulo.key === "rrhh") {
+        if (esAdmin) return modulo.href;
+        const modulos = new Set(me?.modulos || []);
+        return PANELES_RRHH.find(([mod, panel]) => modulos.has(mod) && (me?.paneles?.[mod] || []).includes(panel))?.[2] || "";
+      }
       if (modulo.key !== "logistica" || String(me?.tipo_usuario || "").toUpperCase() === "ADMINISTRADOR") {
         return modulo.href;
       }

@@ -110,6 +110,18 @@
       { k: "gestion_operativa", l: "Gestión operativa", href: "/gestion_operativa", i: "bar-chart" },
     ] },
   ];
+  // RRHH: reúne pantallas de Logística y Operaciones. mod: módulo cuyos permisos rigen el ítem (los mismos de su módulo de origen).
+  // Las rutas llevan ?modulo=rrhh para que la sidebar siga en RRHH (sin ese parámetro, la misma página es de su módulo de origen).
+  const NAV_RRHH = [
+    { seccion: "Logística", items: [
+      { k: "personal", l: "Personal", href: "/personal_form?modulo=rrhh", i: "users", mod: "logistica" },
+      { k: "sicop", l: "Control documental", href: "/personal/sicop?modulo=rrhh", i: "shield", panel: "personal", mod: "logistica" },
+      { k: "gestion_operativa", l: "Gestión operativa", href: "/gestion_operativa?modulo=rrhh", i: "bar-chart", mod: "logistica" },
+    ] },
+    { seccion: "Operaciones", items: [
+      { k: "tarja_general", l: "Tarja general", href: "/operaciones?modulo=rrhh#tarja", i: "calendar-days", mod: "operaciones" },
+    ] },
+  ];
   const ADM_SUP = ["ADMINISTRADOR", "SUPERVISOR"];
   const NAV_COMPRAS = [
     { seccion: "Resumen", items: [
@@ -243,8 +255,16 @@
     { k: "operaciones", l: "Operaciones", i: "hard-hat", nav: NAV_OPERACIONES, adminTodo: false },
     { k: "mantenimiento", l: "Mantenimiento", i: "wrench", nav: NAV_MANTENIMIENTO, adminTodo: false },
     { k: "facturacion", l: "Facturación", i: "receipt", nav: NAV_FACTURACION, adminTodo: true, sinPaneles: true },
+    { k: "rrhh", l: "Recursos humanos", i: "users", nav: NAV_RRHH, adminTodo: false, soloContexto: true },
     { k: "administracion", l: "Administración", i: "settings", nav: NAV_ADMINISTRACION, adminTodo: true, sinPaneles: true },
   ];
+  // Módulo pedido por la URL (?modulo=rrhh): la página se muestra dentro de ese módulo aunque pertenezca a otro.
+  const moduloContexto = () => new URLSearchParams(location.search).get("modulo") || "";
+  // Módulos a recorrer para ubicar la página: primero el del contexto; los soloContexto, solo si la URL los pide.
+  const modulosOrdenados = () => {
+    const ctx = moduloContexto();
+    return [...MODULOS.filter((m) => m.k === ctx), ...MODULOS.filter((m) => m.k !== ctx && !m.soloContexto)];
+  };
 
   if (document.documentElement.dataset.rol === "supervisor-obra") {
     const base = "/operaciones/obras";
@@ -600,7 +620,7 @@
   }
   function puedeItem(me, it, modulo) {
     if (it.admin) return !me || String(me.tipo_usuario || "").toUpperCase() === "ADMINISTRADOR";
-    if (!puedePanel(me, it.panel || it.k, modulo)) return false;
+    if (!puedePanel(me, it.panel || it.k, it.mod || modulo)) return false;
     return !it.tipos || !me || me.es_desarrollador || it.tipos.includes(String(me.tipo_usuario || "").toUpperCase());
   }
   // Administración: solo con el módulo habilitado en /me (ni el tipo ADMINISTRADOR ni desarrollador alcanzan).
@@ -608,7 +628,7 @@
   const puedeModulo = (me, m) => m.k === "administracion" ? tieneAdministracion(me) : (!me || esAdmin(me) || (me.modulos || []).includes(m.k));
 
   // ---------------------------------------------------------------- armado
-  const partesHref = (href) => { const [ruta, hash = ""] = href.split("#"); return { ruta, hash }; };
+  const partesHref = (href) => { const [ruta, hash = ""] = href.split("#"); return { ruta: ruta.split("?")[0], hash }; };
   function itemActual() {
     const ruta = location.pathname.replace(/\/+$/, "") || "/";
     const hash = location.hash.replace(/^#\/?/, "").split(/[/?]/)[0];
@@ -616,7 +636,7 @@
       const item = NAV_MANTENIMIENTO.flatMap((g) => g.items).find((it) => it.k === "ordenes");
       return { ...item, seccion: "Operación", modulo: "mantenimiento" };
     }
-    for (const m of MODULOS) for (const g of m.nav) for (const it of g.items) {
+    for (const m of modulosOrdenados()) for (const g of m.nav) for (const it of g.items) {
       const p = partesHref(it.href);
       if (p.hash ? ruta === p.ruta && (hash === p.hash || (it.alias || []).includes(hash)) : ruta === p.ruta || ruta.startsWith(p.ruta + "/")) return { ...it, seccion: g.seccion, modulo: m.k };
     }
@@ -627,7 +647,8 @@
     const it = itemActual();
     if (it) return it.modulo;
     const ruta = location.pathname.replace(/\/+$/, "") || "/";
-    const m = MODULOS.find((x) => x.nav.some((g) => g.items.some((i) => partesHref(i.href).ruta === ruta)));
+    const m = modulosOrdenados().find((x) => x.nav.some((g) => g.items.some((i) => partesHref(i.href).ruta === ruta)));
+    if (!m && MODULOS.some((x) => x.k === moduloContexto())) return moduloContexto();
     return m ? m.k : "logistica";
   }
 
@@ -771,6 +792,20 @@
     }
 
     window.addEventListener("hashchange", () => navegacion([]));
+    // Dentro de RRHH, los enlaces de la página (no los de la sidebar) a una de sus pantallas conservan ?modulo=rrhh.
+    document.addEventListener("click", (e) => {
+      const ctx = moduloContexto();
+      const mod = ctx && MODULOS.find((x) => x.k === ctx);
+      const a = e.target.closest && e.target.closest("a[href]");
+      if (!mod || !mod.soloContexto || !a || a.closest("#sidebar") || a.target === "_blank") return;
+      const url = new URL(a.href, location.href);
+      if (url.origin !== location.origin || url.searchParams.has("modulo")) return;
+      const ruta = url.pathname.replace(/\/+$/, "") || "/";
+      const propia = mod.nav.some((g) => g.items.some((it) => { const r = partesHref(it.href).ruta; return ruta === r || ruta.startsWith(r + "/"); }));
+      if (!propia) return;
+      url.searchParams.set("modulo", ctx);
+      a.href = url.pathname + url.search + url.hash;
+    }, true);
 
     usuario.then((me) => {
       if (!me || !me.autenticado) return;
