@@ -19813,6 +19813,23 @@ def tarja_cambio_turno(request: Request, cc_id: int, fecha: str, formato: str = 
                              "Cache-Control": "no-store"})
 
 
+# Control de extras (Tarja general › panel «Control de extras»): jornadas extra del período en tramos de días seguidos,
+# en Excel con el formato del informe de OT. Se genera en cada descarga, no se guarda. cc / q = filtros del panel. Solo lee.
+@app.get(TARJA_API + "/extras/excel")
+def tarja_extras_excel(request: Request, desde: str = "", hasta: str = "", cc: str = "", q: str = ""):
+    import tarja_extras
+    perfil = _tarja_requiere(request, "consultar")
+    usuario = perfil.get("nombre_apellido") or perfil.get("usuario") or ""
+    datos = _tarja_ejecutar(lambda conn: tarja_extras.armar(conn, *tarja.rango(desde, hasta), cc=cc, q=q, usuario=usuario),
+                            escritura=False)
+    if isinstance(datos, Response):  # error de validación ya armado por _tarja_ejecutar
+        return datos
+    salida = io.BytesIO()
+    tarja_extras.generar_xlsx(datos, salida)
+    return Response(content=salida.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{datos["numero"]}.xlsx"', "Cache-Control": "no-store"})
+
+
 @app.put(TARJA_API + "/rol")
 async def tarja_rol(request: Request):
     """Rol con el que trabaja el operador en un turno (uno de sus roles de Personal); queda para los turnos siguientes."""

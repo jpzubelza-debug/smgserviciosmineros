@@ -296,6 +296,7 @@
     } catch (err) { toast(err.message, 'error'); return; }
     T.rects = []; T.act = null;
     render();
+    document.dispatchEvent(new CustomEvent('tarja:grilla'));  // otro período: el panel «Control de extras» se recalcula
   }
 
   function render() {
@@ -1078,6 +1079,8 @@
 
   instalarEventos();
   window.tjAbrir = () => { abrir().catch((err) => toast(err.message, 'error')); };
+  // Grilla cargada (período de la toolbar) para el panel «Control de extras» (dotacion.js); se actualiza en el lugar.
+  window.TarjaGrilla = () => (T.g ? { grilla: T.g, ccHoy, etiquetaCC } : null);
   window.tjGrillaContexto = () => ({ cc: /^\d+$/.test(T.rapidos.cc || '') ? T.rapidos.cc : '', fecha: T.fechaObra || (T.op && T.op.hoy) || '' });
 })();
 
