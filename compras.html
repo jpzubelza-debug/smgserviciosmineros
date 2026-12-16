@@ -35,6 +35,7 @@
             <label class="field">Desde<input type="date" class="input" id="pd-desde"></label>
             <label class="field">Hasta<input type="date" class="input" id="pd-hasta"></label>
             <label class="field">Centro de costos / proyecto<input class="input" id="pd-cc" placeholder="Todos los centros de costo"></label>
+            <label class="field">Moneda<select class="select" id="pd-moneda"><option value="">Todas</option><option value="ARS">ARS</option><option value="USD">USD</option></select></label>
             <div class="filter-actions">
               <button type="submit" class="btn btn-primary">Aplicar</button>
               <button type="button" class="btn btn-ghost" id="pd-limpiar">Limpiar</button>
@@ -43,6 +44,8 @@
         </section>
 
         <section class="kpis" id="pd-kpis" aria-label="Indicadores"></section>
+        <section class="kpis" id="pd-montos" aria-label="Importes de órdenes de compra" style="grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr))"></section>
+        <div class="callout warn" id="pd-revisar" hidden></div>
 
         <section class="grid-cards">
           <article class="card" id="pd-sol-card">
@@ -256,7 +259,7 @@
                   <colgroup></colgroup>
                   <thead><tr><th>#</th><th title="Código del proveedor">Cód. prov.</th><th class="num">Cant.</th><th>Descripción</th><th class="num">Precio unitario</th><th class="num">Neto s/IVA</th><th title="Centro de costo">C.C.</th><th title="Ítems de solicitud vinculados">Ítems de SC</th><th class="sticky-end"><span class="sr-only">Acciones</span></th></tr></thead>
                   <tbody id="oc-lineas"></tbody>
-                  <tfoot><tr><td colspan="5" class="right">Total neto s/IVA</td><td class="num" id="oc-total-pie">$ 0,00</td><td colspan="2"></td><td class="sticky-end"></td></tr></tfoot>
+                  <tfoot><tr><td colspan="5" class="right">Total neto s/IVA</td><td class="num" id="oc-total-pie">0,00</td><td colspan="2"></td><td class="sticky-end"></td></tr></tfoot>
                 </table>
               </div>
               <div class="card-foot" style="justify-content:flex-start">
@@ -268,8 +271,10 @@
             <section class="card">
               <div class="card-head"><h2 class="card-title">Condiciones de la orden</h2></div>
               <div class="card-body form-grid">
-                <label class="field">Moneda<input class="input" id="oc-moneda" value="PESOS ARGENTINOS"></label>
-                <label class="field">Tipo de cambio<input class="input num" id="oc-tipo-cambio" inputmode="decimal"></label>
+                <label class="field"><span class="req">Moneda</span><select class="select" id="oc-moneda" required><option value="">Seleccionar</option><option value="ARS">ARS — Pesos argentinos ($)</option><option value="USD">USD — Dólares estadounidenses (US$)</option></select></label>
+                <label class="field span-all" id="oc-clausula-campo" hidden>Cláusula de tipo de cambio
+                  <select class="select" id="oc-clausula" data-clausula="oc"></select><span id="oc-clausula-pactado-campo" hidden style="align-items:center;gap:6px;margin-top:6px"><span>$</span><input class="input" id="oc-clausula-pactado" inputmode="decimal" placeholder="Importe pactado por US$ 1" style="max-width:220px"></span>
+                  <span class="help">El tipo de cambio no se pide al emitir: se carga después, en el detalle de la orden.</span></label>
                 <label class="field">Forma de pago<input class="input" id="oc-forma-pago"></label>
                 <label class="field">Lugar de entrega<input class="input" id="oc-lugar-entrega" value="Planta Alto la Torre, Palpalá, Jujuy"></label>
                 <label class="field">Transporte<input class="input" id="oc-transporte"></label>
@@ -294,7 +299,7 @@
               <div class="card-head"><h2 class="card-title">Resumen de la OC</h2></div>
               <div class="card-body stack">
                 <dl class="kv kv-list" id="oc-resumen"></dl>
-                <div class="total-big"><span class="muted">Total neto s/IVA</span><b id="oc-total">$ 0,00</b></div>
+                <div class="total-big"><span class="muted">Total neto s/IVA</span><b id="oc-total">0,00</b></div>
                 <button type="button" class="btn btn-primary" id="oc-emitir" disabled>Emitir orden de compra</button>
                 <p class="help" id="oc-ayuda-emitir">Elegí un proveedor y cargá al menos un artículo.</p>
               </div>
@@ -321,6 +326,8 @@
               <div class="search"><svg class="i"><use href="#i-search"/></svg>
                 <input id="or-q" class="input" type="search" placeholder="N.º de OC o proveedor" aria-label="Buscar órdenes" autocomplete="off"></div>
               <select class="chip-select" id="or-f-estado" aria-label="Estado"></select>
+              <select class="chip-select" id="or-f-moneda" aria-label="Moneda"></select>
+              <select class="chip-select" id="or-f-cc" aria-label="Centro de costos"></select>
               <span class="range"><input type="date" class="input input-sm" id="or-desde" aria-label="Desde">–<input type="date" class="input input-sm" id="or-hasta" aria-label="Hasta"></span>
               <button type="button" class="btn btn-ghost btn-sm" id="or-limpiar" hidden>Limpiar</button>
               <span class="spacer"></span>
@@ -359,6 +366,7 @@
             <article class="card"><div class="card-head"><h2 class="card-title">Proveedor</h2></div><div class="card-body"><dl class="kv" id="od-proveedor"></dl></div></article>
             <article class="card"><div class="card-head"><h2 class="card-title">Condiciones</h2></div><div class="card-body"><dl class="kv" id="od-condiciones"></dl></div></article>
           </section>
+          <section class="card" id="od-tc" hidden></section>
           <section class="card">
             <div class="card-head"><h2 class="card-title">Artículos</h2></div>
             <div class="table-wrap is-auto" style="margin-top:var(--s3)">
@@ -519,8 +527,8 @@
         <div class="form-grid">
           <label class="field"><span class="req">Proveedor</span><input class="input" id="de-proveedor" placeholder="Buscar por nombre o CUIT"></label>
           <label class="field">Cotización<input class="input" id="de-cotizacion"></label>
-          <label class="field">Moneda<input class="input" id="de-moneda"></label>
-          <label class="field">Tipo de cambio<input class="input num" id="de-tipo-cambio" inputmode="decimal"></label>
+          <label class="field">Moneda<select class="select" id="de-moneda" disabled title="La moneda de una orden emitida no se modifica"><option value="">Seleccionar</option><option value="ARS">ARS — Pesos argentinos ($)</option><option value="USD">USD — Dólares estadounidenses (US$)</option></select></label>
+          <label class="field span-all" id="de-clausula-campo" hidden>Cláusula de tipo de cambio<select class="select" id="de-clausula" data-clausula="de"></select><span id="de-clausula-pactado-campo" hidden style="align-items:center;gap:6px;margin-top:6px"><span>$</span><input class="input" id="de-clausula-pactado" inputmode="decimal" placeholder="Importe pactado por US$ 1" style="max-width:220px"></span></label>
           <label class="field">Forma de pago<input class="input" id="de-forma-pago"></label>
           <label class="field">Lugar de entrega<input class="input" id="de-lugar-entrega"></label>
           <label class="field">Transporte<input class="input" id="de-transporte"></label>
@@ -607,7 +615,7 @@
 <script>
 (() => {
 "use strict";
-const { $, $$, icon, escapeHtml, fold, fmtNum, fmtDia, fmtDiaHora, fmtMoneda, toast, confirmar, pedirTexto, abrirMenu, cerrarMenu, posicionarMenu, prefs, collator, pedirJson } = SMG;
+const { $, $$, icon, escapeHtml, fold, fmtNum, fmtDia, fmtDiaHora, toast, confirmar, pedirTexto, abrirMenu, cerrarMenu, posicionarMenu, prefs, collator, pedirJson } = SMG;
 
 // =====================================================================================================
 // Constantes y helpers
@@ -644,6 +652,58 @@ function leerNumero(texto) {
   return Number.isFinite(n) ? n : null;
 }
 const fmtImporte = (n) => (n == null ? "" : Number(n).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+// Moneda de las OC: ARS | USD. Una OC histórica «a revisar» tiene moneda null (se muestra sin símbolo).
+const SIMBOLO = { ARS: "$", USD: "US$" };
+const NOMBRE_MONEDA = { ARS: "Pesos argentinos", USD: "Dólares estadounidenses" };
+const etiquetaMoneda = (m) => (SIMBOLO[m] ? `${NOMBRE_MONEDA[m]} (${SIMBOLO[m]})` : "A revisar");
+const TC_TIPOS = { DIVISA: "Divisa", BILLETE: "Billete" };
+const TC_FUENTES = { A3500: "BCRA Com. A3500", BNA: "Banco Nación", OTRA: "Otra" };
+// Cláusula de TC de las OC en USD: lista cerrada; la pactada lleva el importe.
+const CLAUSULAS_TC = ["COTIZACIONES CIERRE VENDEDOR BCRA", "COTIZACIONES CIERRE VENDEDOR BNA BILLETE", "COTIZACIONES CIERRE VENDEDOR BNA DIVISA"];
+const CLAUSULA_PACTADO = "TIPO DE CAMBIO PACTADO";
+function parseImporteAr(txt) {
+  let t = String(txt || "").trim().replace(/\s|\$/g, "");
+  if (!t) return null;
+  t = t.includes(",") ? t.replace(/\./g, "").replace(",", ".") : t;
+  const n = Number(t);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+function clausulaCargar(pref, texto) {
+  const sel = $(`#${pref}-clausula`);
+  texto = String(texto || "").trim();
+  const pactado = texto.toUpperCase().startsWith(CLAUSULA_PACTADO);
+  const fija = CLAUSULAS_TC.includes(texto.toUpperCase());
+  const vieja = texto && !pactado && !fija;
+  sel.innerHTML = '<option value="">Sin cláusula</option>'
+    + CLAUSULAS_TC.map((c) => `<option value="${c}">${c}</option>`).join("")
+    + `<option value="${CLAUSULA_PACTADO}">${CLAUSULA_PACTADO} $ ...</option>`
+    + (vieja ? `<option value="__anterior">${escapeHtml(texto)} (cargada antes)</option>` : "");
+  sel.dataset.anterior = vieja ? texto : "";
+  sel.value = pactado ? CLAUSULA_PACTADO : fija ? texto.toUpperCase() : vieja ? "__anterior" : "";
+  const m = pactado ? texto.slice(CLAUSULA_PACTADO.length).replace(/^[\s:$]+/, "").trim() : "";
+  $(`#${pref}-clausula-pactado`).value = /^_*$/.test(m) ? "" : m;
+  clausulaSync(pref);
+}
+function clausulaSync(pref) {
+  const campo = $(`#${pref}-clausula-pactado-campo`);
+  campo.hidden = $(`#${pref}-clausula`).value !== CLAUSULA_PACTADO;
+  campo.style.display = campo.hidden ? "none" : "flex";
+}
+// Devuelve el texto de la cláusula, o null (con aviso) si la pactada no tiene un importe válido.
+function clausulaLeer(pref) {
+  const v = $(`#${pref}-clausula`).value;
+  if (v === "__anterior") return $(`#${pref}-clausula`).dataset.anterior || "";
+  if (v !== CLAUSULA_PACTADO) return v;
+  const n = parseImporteAr($(`#${pref}-clausula-pactado`).value);
+  if (n == null) { toast("Ingresá el tipo de cambio pactado: un importe mayor que cero.", "error"); $(`#${pref}-clausula-pactado`).focus(); return null; }
+  return `${CLAUSULA_PACTADO} $ ${n.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
+}
+function fmtMoneda(valor, moneda) {
+  const n = fmtImporte(Number(valor) || 0);
+  if (moneda === undefined) { console.error("fmtMoneda: importe sin moneda", valor); return n; }
+  return SIMBOLO[moneda] ? `${SIMBOLO[moneda]} ${n}` : n;
+}
+const chipMoneda = (m) => (SIMBOLO[m] ? `<span class="chip ${m === "USD" ? "chip-accent" : ""}">${m}</span>` : '<span class="chip chip-warn">A revisar</span>');
 
 async function descargar(url, nombrePorDefecto) {
   const res = await fetch(url, { credentials: "same-origin" });
@@ -949,6 +1009,7 @@ function pdQuery(extra = {}) {
   if ($("#pd-hasta").value) p.set("hasta", $("#pd-hasta").value);
   const cc = PD.ccCombo && PD.ccCombo.valor;
   if (cc) p.set("centro_costo_id", cc.v);
+  if ($("#pd-moneda").value) p.set("moneda", $("#pd-moneda").value);
   Object.entries(extra).forEach(([k, v]) => { if (v) p.set(k, v); });
   return p;
 }
@@ -983,7 +1044,8 @@ async function pdCargar() {
   }
 }
 function pdKpis(d) {
-  const dias = { desde: $("#pd-desde").value, hasta: $("#pd-hasta").value };
+  const cc = PD.ccCombo && PD.ccCombo.valor;
+  const dias = { desde: $("#pd-desde").value, hasta: $("#pd-hasta").value, cc: cc ? cc.v : "", moneda: $("#pd-moneda").value };
   const k = (label, valor, sub, href, { cls = "", items = "", link = "Ver listado" } = {}) =>
     `<a class="card kpi ${cls}" href="${href}" ${items ? `data-items-estado="${escapeHtml(items)}"` : ""}>
       <span class="kpi-label">${label}</span><span class="kpi-value">${valor}</span><span class="kpi-sub">${sub}</span>
@@ -994,11 +1056,41 @@ function pdKpis(d) {
     k("Ítems aprobados", fmtNum(d.solicitudes_aprobadas), "Listos para gestionar", "#panel", { items: "Pendiente de gestionar", link: "Ver ítems" }),
     k("Fuera de plazo", fmtNum(d.solicitudes_fuera_plazo), "Solicitudes vencidas según prioridad", pdLinkSolicitudes({ plazo: "fuera" }), { cls: d.solicitudes_fuera_plazo > 0 ? "is-danger" : "" }),
     k("Órdenes de compra", fmtNum(d.ordenes), "Emitidas en el período", ordenesLink(dias)),
-    k("Total neto OC", fmtMoneda(d.total_neto), "Sin IVA, sin anuladas", ordenesLink(dias)),
     k("Proveedores", fmtNum(d.proveedores), "Registrados", "#proveedores"),
     k("OC anuladas", fmtNum(d.ordenes_anuladas), "Incluidas en el historial", ordenesLink({ ...dias, estado: "Anulada" }), { cls: "is-muted" }),
   ].join("");
-  $$("#pd-kpis a.kpi").forEach((a) => { if (!a.dataset.itemsEstado && a.getAttribute("href").startsWith("#ordenes") && !VISTAS.ordenes()) a.removeAttribute("href"); });
+  $("#pd-montos").innerHTML = pdMontos(d.montos_oc || {}, d.moneda, dias, k).join("");
+  $$("#pd-kpis a.kpi, #pd-montos a.kpi").forEach((a) => { if (!a.dataset.itemsEstado && a.getAttribute("href").startsWith("#ordenes") && !VISTAS.ordenes()) a.removeAttribute("href"); });
+  if (!VISTAS.ordenes()) $$("#pd-montos [data-link-ordenes]").forEach((a) => a.replaceWith(...a.childNodes));
+  const rev = (d.montos_oc || {}).a_revisar || {};
+  $("#pd-revisar").hidden = !(rev.cantidad > 0) || !!d.moneda;
+  $("#pd-revisar").innerHTML = rev.cantidad > 0
+    ? `${icon("alert")}<div><b>${fmtNum(rev.cantidad)} OC con moneda a revisar</b> (${fmtImporte(rev.total)} netos, sin símbolo). Su moneda no se pudo deducir del texto histórico y no entran en ningún total hasta que un administrador la asigne.
+      ${VISTAS.ordenes() ? `<a href="${ordenesLink({ ...dias, moneda: "revisar" })}">Ver listado</a>` : ""}</div>`
+    : "";
+}
+// Totales por moneda: ARS y USD por separado y el consolidado en pesos con su cobertura de TC.
+function pdMontos(m, filtro, dias, k) {
+  const ars = m.ars || { total: 0, cantidad: 0 }, usd = m.usd || { total: 0, cantidad: 0 }, c = m.consolidado || {};
+  const oc = (n) => `${fmtNum(n)} OC`;
+  const tarjetas = [];
+  if (filtro !== "USD") tarjetas.push(k("Total neto OC en ARS", fmtMoneda(ars.total, "ARS"), `${oc(ars.cantidad)} en pesos · sin IVA, sin anuladas`, ordenesLink({ ...dias, moneda: "ARS" })));
+  if (filtro !== "ARS") tarjetas.push(k("Total neto OC en USD", fmtMoneda(usd.total, "USD"), `${oc(usd.cantidad)} en dólares · sin IVA, sin anuladas`, ordenesLink({ ...dias, moneda: "USD" })));
+  const faltan = c.usd_sin_tc || 0;
+  const cobertura = !c.usd_total
+    ? "Sin OC en USD en esta selección"
+    : `con TC cargado: ${fmtNum(c.usd_con_tc)} de ${fmtNum(c.usd_total)} OC en USD${faltan ? ` — <a data-link-ordenes href="${ordenesLink({ ...dias, moneda: "usd-sin-tc" })}">faltan ${fmtNum(faltan)}</a>` : " — completo"}`;
+  const mix = c.usd_con_tc ? `${fmtNum(c.mix_tc_tipo?.DIVISA || 0)} divisa / ${fmtNum(c.mix_tc_tipo?.BILLETE || 0)} billete` : "";
+  const detalle = [
+    filtro !== "USD" ? `${fmtMoneda(c.ars, "ARS")} de OC en pesos` : "",
+    filtro !== "ARS" && c.usd_total ? `${fmtMoneda(c.usd_convertido, "ARS")} de ${fmtMoneda(c.usd_con_tc_original, "USD")} convertidos` : "",
+    faltan ? `quedan afuera ${fmtMoneda(c.usd_sin_tc_importe, "USD")} sin TC` : "",
+  ].filter(Boolean).join(" · ");
+  tarjetas.push(`<article class="card kpi ${faltan ? "is-warning" : ""}" title="Cada OC en USD se convierte con su propio tipo de cambio cargado. Nunca se usa una cotización estimada.">
+      <span class="kpi-label">Total consolidado en ARS</span><span class="kpi-value">${fmtMoneda(c.total, "ARS")}</span>
+      <span class="kpi-sub" style="color:var(--text)">${cobertura}</span>
+      <span class="kpi-sub">${[detalle, mix && `TC: ${mix}`].filter(Boolean).join(" · ")}</span></article>`);
+  return tarjetas;
 }
 function ordenesLink(f) {
   const p = new URLSearchParams();
@@ -1110,8 +1202,8 @@ async function pdAbrirItems({ estado = "", departamento = "", etiqueta = "" }) {
         <td class="mono">${escapeHtml(it.numero_solicitud)}</td><td class="num">${fmtDia(it.fecha_solicitud)}</td>
         <td class="trunc" title="${escapeHtml(it.solicitante)}">${vacio(it.solicitante)}</td><td class="trunc" title="${escapeHtml(it.descripcion_articulo)}">${vacio(it.descripcion_articulo)}</td>
         <td class="num">${fmtCant(it.cantidad)}</td><td>${vacio(it.unidad_medida)}</td>
-        <td class="num">${it.precio_unitario != null ? fmtMoneda(it.precio_unitario) : '<span class="muted">—</span>'}</td>
-        <td class="num">${it.total != null ? fmtMoneda(it.total) : '<span class="muted">—</span>'}</td><td class="mono">${vacio(it.numero_oc)}</td></tr>`).join("")
+        <td class="num">${it.precio_unitario != null ? fmtMoneda(it.precio_unitario, it.moneda ?? null) : '<span class="muted">—</span>'}</td>
+        <td class="num">${it.total != null ? fmtMoneda(it.total, it.moneda ?? null) : '<span class="muted">—</span>'}</td><td class="mono">${vacio(it.numero_oc)}</td></tr>`).join("")
       : `<tr><td class="empty" colspan="${cols.length}"><b>Sin ítems para esta selección</b></td></tr>`;
     $("#di-sub").textContent = `${fmtNum(items.length)} ítems · ${$("#di-sub").textContent}`;
   } catch (e) {
@@ -1569,6 +1661,7 @@ function ocPreparar() {
   const ariel = (S.meta?.personal || []).find((p) => esArielVillagra(p.nombre));
   if (ariel) OC.combos.aprobador.fijar(ariel.nombre);
   $("#oc-fecha").value = hoyIso();
+  $("#oc-moneda").value = "ARS";
   const guardados = prefs.get("compras.contactos", null) || CONTACTOS_DEF;
   $("#oc-contactos").innerHTML = [0, 1].map((i) => `<div class="form-grid">
       <label class="field">Contacto ${i + 1} · nombre<input class="input" data-contacto="${i}" data-campo="nombre" value="${escapeHtml(guardados[i]?.nombre || "")}"></label>
@@ -1605,7 +1698,7 @@ function ocFilaHtml() {
     <td><input class="input num" data-c="cantidad" inputmode="decimal" placeholder="0" aria-label="Cantidad"></td>
     <td><input class="input" data-c="descripcion" aria-label="Descripción"></td>
     <td><input class="input num" data-c="precio" inputmode="decimal" placeholder="0,00" aria-label="Precio unitario"></td>
-    <td class="num" data-neto>$ 0,00</td>
+    <td class="num" data-neto>0,00</td>
     <td><select class="select" data-c="cc" aria-label="Centro de costo"><option value="">Sin C.C.</option>${cc}</select></td>
     <td><button type="button" class="btn btn-sm" data-vincular title="Vincular ítems de solicitud">${icon("link", "i-sm")}<span>Vincular</span></button></td>
     <td class="center sticky-end"><button type="button" class="btn btn-ghost btn-icon btn-sm" data-menu-fila aria-haspopup="menu" aria-label="Acciones del artículo">${icon("more")}</button></td>`;
@@ -1632,12 +1725,14 @@ function ocLineas() {
 const lineaConDatos = (l) => l.codigo || l.descripcion || l.cantidadTxt.trim() || l.precioTxt.trim() || l.ids.length;
 function ocActualizar() {
   const lineas = ocLineas();
+  const moneda = $("#oc-moneda").value || null;
+  $("#oc-clausula-campo").hidden = moneda !== "USD";
   let total = 0;
   lineas.forEach((l, i) => {
     l.tr.querySelector("[data-n]").textContent = i + 1;
     const neto = (l.cantidad || 0) * (l.precio || 0);
     total += neto;
-    l.tr.querySelector("[data-neto]").textContent = fmtMoneda(neto);
+    l.tr.querySelector("[data-neto]").textContent = fmtMoneda(neto, moneda);
     const b = l.tr.querySelector("[data-vincular]");
     b.classList.toggle("btn-primary", false);
     b.querySelector("span").textContent = l.ids.length ? `${l.ids.length} vinculado${l.ids.length === 1 ? "" : "s"}` : "Vincular";
@@ -1647,7 +1742,7 @@ function ocActualizar() {
   const conDatos = lineas.filter(lineaConDatos);
   const prov = OC.combos.proveedor && OC.combos.proveedor.valor;
   const provData = prov ? (S.proveedores || []).find((x) => String(x.id) === String(prov.v)) : null;
-  $("#oc-total").textContent = $("#oc-total-pie").textContent = fmtMoneda(total);
+  $("#oc-total").textContent = $("#oc-total-pie").textContent = fmtMoneda(total, moneda);
   $("#oc-cant").textContent = conDatos.length;
   $("#oc-cant-help").textContent = `${lineas.length} de ${MAX_ITEMS_OC} artículos`;
   $("#oc-agregar").disabled = lineas.length >= MAX_ITEMS_OC;
@@ -1658,12 +1753,12 @@ function ocActualizar() {
     provData && provData.cuit ? fila("CUIT", `<span class="mono">${escapeHtml(provData.cuit)}</span>`) : "",
     fila("Artículos", `${conDatos.length} de ${MAX_ITEMS_OC}`),
     fila("Ítems de solicitud", vinculados ? `${vinculados} vinculado${vinculados === 1 ? "" : "s"}` : '<span class="muted">Ninguno</span>'),
-    fila("Subtotal neto", `<span class="num">${fmtMoneda(total)}</span>`),
-    fila("Moneda", escapeHtml($("#oc-moneda").value.trim() || "—")),
+    fila("Subtotal neto", `<span class="num">${fmtMoneda(total, moneda)}</span>`),
+    fila("Moneda", moneda ? escapeHtml(etiquetaMoneda(moneda)) : '<span class="muted">Sin elegir</span>'),
   ].join("");
-  const ok = !!provData && conDatos.length > 0 && P.emitirOc();
+  const ok = !!provData && conDatos.length > 0 && !!moneda && P.emitirOc();
   $("#oc-emitir").disabled = !ok;
-  $("#oc-ayuda-emitir").textContent = !P.emitirOc() ? "No tenés permiso para emitir órdenes de compra." : ok ? "Al emitirla se descarga el PDF." : "Elegí un proveedor y cargá al menos un artículo.";
+  $("#oc-ayuda-emitir").textContent = !P.emitirOc() ? "No tenés permiso para emitir órdenes de compra." : ok ? "Al emitirla se descarga el PDF." : !moneda && provData && conDatos.length ? "Elegí la moneda de la orden." : "Elegí un proveedor, la moneda y cargá al menos un artículo.";
 }
 async function ocAbrirVincular(tr) {
   OC.filaVinculando = tr;
@@ -1727,11 +1822,14 @@ async function ocEmitir() {
     l.tr.querySelector(!l.descripcion ? '[data-c="descripcion"]' : l.cantidad == null || l.cantidad <= 0 ? '[data-c="cantidad"]' : '[data-c="precio"]').focus();
     return;
   }
-  const tc = leerNumero($("#oc-tipo-cambio").value);
+  const moneda = $("#oc-moneda").value;
+  if (!SIMBOLO[moneda]) { toast("Elegí la moneda de la orden: ARS o USD.", "error"); $("#oc-moneda").focus(); return; }
+  const clausulaOc = moneda === "USD" ? clausulaLeer("oc") : "";
+  if (clausulaOc == null) return;
   const payload = {
     proveedor_id: prov.v, fecha: $("#oc-fecha").value || hoyIso(),
-    cotizacion: $("#oc-cotizacion").value.trim(), moneda: $("#oc-moneda").value.trim(),
-    tipo_cambio: tc == null ? "" : tc, forma_pago: $("#oc-forma-pago").value.trim(),
+    cotizacion: $("#oc-cotizacion").value.trim(), moneda,
+    clausula_tc: clausulaOc, forma_pago: $("#oc-forma-pago").value.trim(),
     lugar_entrega: $("#oc-lugar-entrega").value.trim(), transporte: $("#oc-transporte").value.trim(),
     validez_oferta: $("#oc-validez").value.trim(), observaciones: $("#oc-observaciones").value.trim(),
     solicitante: $("#oc-solicitante").value.trim(), aprobador: $("#oc-aprobador").value.trim(),
@@ -1753,8 +1851,9 @@ async function ocEmitir() {
 function ocReiniciar() {
   OC.combos.proveedor.limpiar();
   ocProveedorElegido(null);
-  ["oc-cotizacion", "oc-tipo-cambio", "oc-forma-pago", "oc-transporte", "oc-validez", "oc-observaciones"].forEach((id) => { $(`#${id}`).value = ""; });
-  $("#oc-moneda").value = "PESOS ARGENTINOS";
+  ["oc-cotizacion", "oc-forma-pago", "oc-transporte", "oc-validez", "oc-observaciones"].forEach((id) => { $(`#${id}`).value = ""; });
+  clausulaCargar("oc", "");
+  $("#oc-moneda").value = "ARS";
   $("#oc-lugar-entrega").value = "Planta Alto la Torre, Palpalá, Jujuy";
   $("#oc-fecha").value = hoyIso();
   OC.combos.solicitante.limpiar();
@@ -1765,13 +1864,22 @@ function ocReiniciar() {
 // =====================================================================================================
 // Órdenes de compra emitidas + detalle
 // =====================================================================================================
-const OR = { f: { q: "", estado: "", desde: "", hasta: "" }, det: null, menuId: null, pendiente: null };
+const OR = { f: { q: "", estado: "", desde: "", hasta: "", moneda: "", cc: "" }, det: null, menuId: null, pendiente: null };
+const FILTRO_MONEDA = { ARS: "ARS", USD: "USD", "usd-sin-tc": "USD sin TC", revisar: "Moneda a revisar" };
+function cumpleMoneda(o, f) {
+  if (!f) return true;
+  if (f === "revisar") return !SIMBOLO[o.moneda];
+  if (f === "usd-sin-tc") return o.moneda === "USD" && !o.tc_valor && estadoOc(o) !== "Anulada";
+  return o.moneda === f;
+}
+const centrosOc = (o) => String(o.centros || "").split(",").map((x) => x.trim()).filter(Boolean);
 const estadoOc = (o) => (fold(o.estado) === "anulada" ? "Anulada" : Number(o.ediciones) > 0 ? "Editada" : o.estado || "Emitida");
 const orFiltradas = () => {
   const f = OR.f, t = fold(f.q).split(/\s+/).filter(Boolean);
   return (S.ordenes || []).filter((o) => {
     const x = fold(`${o.numero_oc} ${o.proveedor}`), fecha = String(o.fecha || "").slice(0, 10);
-    return t.every((y) => x.includes(y)) && (!f.estado || estadoOc(o) === f.estado) && (!f.desde || fecha >= f.desde) && (!f.hasta || fecha <= f.hasta);
+    return t.every((y) => x.includes(y)) && (!f.estado || estadoOc(o) === f.estado) && (!f.desde || fecha >= f.desde) && (!f.hasta || fecha <= f.hasta)
+      && cumpleMoneda(o, f.moneda) && (!f.cc || centrosOc(o).includes(String(f.cc)));
   });
 };
 const orLista = crearListado("or", {
@@ -1786,7 +1894,8 @@ const orLista = crearListado("or", {
     { k: "proveedor", l: "Proveedor", w: 240, flex: true, td: (o) => `<td class="trunc" title="${escapeHtml(o.proveedor)}">${vacio(o.proveedor)}</td>` },
     { k: "estado", l: "Estado", w: 120, valor: estadoOc, td: (o) => `<td>${chipEstado(estadoOc(o))}</td>` },
     { k: "cantidad_items", l: "Ítems", w: 80, num: true, valor: (o) => Number(o.cantidad_items) || 0, td: (o) => `<td class="num">${fmtNum(o.cantidad_items)}</td>` },
-    { k: "total_neto", l: "Total neto", w: 160, num: true, valor: (o) => Number(o.total_neto) || 0, td: (o) => `<td class="num">${fmtMoneda(o.total_neto)}</td>` },
+    { k: "moneda", l: "Moneda", w: 100, valor: (o) => o.moneda || "~", td: (o) => `<td>${chipMoneda(o.moneda)}${o.moneda === "USD" && !o.tc_valor && estadoOc(o) !== "Anulada" ? ' <span class="muted" title="Sin tipo de cambio cargado">sin TC</span>' : ""}</td>` },
+    { k: "total_neto", l: "Total neto", w: 160, num: true, valor: (o) => `${o.moneda || "~"}${String(Math.round((Number(o.total_neto) || 0) * 100)).padStart(16, "0")}`, td: (o) => `<td class="num">${fmtMoneda(o.total_neto, o.moneda ?? null)}</td>` },
     { k: "_acc", w: 56, td: (o) => tdMenu(o.numero_oc) },
   ],
   vacio: (total) => total
@@ -1811,6 +1920,13 @@ function orPintarFiltros() {
   opcionesSelect($("#or-f-estado"), estados, "Estado");
   $("#or-f-estado").value = OR.f.estado;
   $("#or-f-estado").classList.toggle("on", !!OR.f.estado);
+  $("#or-f-moneda").innerHTML = `<option value="">Moneda</option>${Object.entries(FILTRO_MONEDA).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}`;
+  $("#or-f-moneda").value = OR.f.moneda;
+  $("#or-f-moneda").classList.toggle("on", !!OR.f.moneda);
+  const centros = unicos([...(S.ordenes || []).flatMap(centrosOc), OR.f.cc].filter(Boolean).map(String)).sort((a, b) => collator.compare(a, b));
+  $("#or-f-cc").innerHTML = `<option value="">C.C.</option>${centros.map((c) => `<option value="${escapeHtml(c)}">C.C. ${escapeHtml(c)}</option>`).join("")}`;
+  $("#or-f-cc").value = OR.f.cc;
+  $("#or-f-cc").classList.toggle("on", !!OR.f.cc);
   $("#or-q").value = OR.f.q; $("#or-desde").value = OR.f.desde; $("#or-hasta").value = OR.f.hasta;
   $("#or-limpiar").hidden = !Object.values(OR.f).some(Boolean);
 }
@@ -1819,7 +1935,9 @@ function orLimpiar() { Object.keys(OR.f).forEach((k) => { OR.f[k] = ""; }); orAp
 function orSub() {
   const o = S.ordenes || [];
   const vigentes = o.filter((x) => estadoOc(x) !== "Anulada");
-  $("#or-sub").textContent = `${fmtNum(o.length)} órdenes · ${fmtMoneda(vigentes.reduce((s, x) => s + (Number(x.total_neto) || 0), 0))} netos sin anuladas`;
+  const suma = (m) => vigentes.filter((x) => x.moneda === m).reduce((s, x) => s + (Number(x.total_neto) || 0), 0);
+  const revisar = o.filter((x) => !SIMBOLO[x.moneda]).length;
+  $("#or-sub").textContent = [`${fmtNum(o.length)} órdenes`, `${fmtMoneda(suma("ARS"), "ARS")} y ${fmtMoneda(suma("USD"), "USD")} netos sin anuladas`, revisar && `${fmtNum(revisar)} con moneda a revisar`].filter(Boolean).join(" · ");
 }
 async function vistaOrdenes(r) {
   $("#or-nueva").hidden = !VISTAS["nueva-oc"]();
@@ -1859,7 +1977,8 @@ function odRender(o) {
   const anulada = est === "Anulada";
   const total = d.detalles.reduce((s, x) => s + (Number(x.subtotal) || 0), 0);
   $("#od-estado").innerHTML = chipEstado(est);
-  $("#od-sub").innerHTML = [fmtDia(d.fecha), escapeHtml(d.proveedor), `<span class="num">${fmtMoneda(total)} netos</span>`, d.usuario_emisor && `emitida por ${escapeHtml(d.usuario_emisor)}`].filter(Boolean).join(" · ");
+  const moneda = d.moneda ?? null;
+  $("#od-sub").innerHTML = [fmtDia(d.fecha), escapeHtml(d.proveedor), `<span class="num">${fmtMoneda(total, moneda)} netos</span>`, d.usuario_emisor && `emitida por ${escapeHtml(d.usuario_emisor)}`].filter(Boolean).join(" · ");
   $("#od-pdf").hidden = !P.pdfOc();
   $("#od-editar").hidden = anulada || !P.editarOc();
   $("#od-anular").hidden = anulada || !P.anularOc();
@@ -1870,8 +1989,9 @@ function odRender(o) {
     kv("Teléfonos", escapeHtml([d.telefono_1, d.telefono_2].filter(Boolean).join(" · "))),
   ].join("");
   $("#od-condiciones").innerHTML = [
-    kv("Cotización", escapeHtml(d.cotizacion || "")), kv("Moneda", escapeHtml(d.moneda || "")),
-    kv("Tipo de cambio", d.tipo_cambio ? `<span class="num">${fmtImporte(d.tipo_cambio)}</span>` : ""), kv("Forma de pago", escapeHtml(d.forma_pago || "")),
+    kv("Cotización", escapeHtml(d.cotizacion || "")), kv("Moneda", SIMBOLO[moneda] ? escapeHtml(etiquetaMoneda(moneda)) : chipMoneda(moneda)),
+    moneda === "USD" ? kv("Cláusula de tipo de cambio", escapeHtml(d.clausula_tc || "") || '<span class="muted">Sin cláusula</span>', "span-all") : "",
+    d.tipo_cambio ? kv("TC de referencia (histórico)", `<span class="num">${fmtImporte(d.tipo_cambio)}</span>`) : "", kv("Forma de pago", escapeHtml(d.forma_pago || "")),
     kv("Lugar de entrega", escapeHtml(d.lugar_entrega || "")), kv("Transporte", escapeHtml(d.transporte || "")),
     kv("Validez de la oferta", escapeHtml(d.validez_oferta || "")), kv("Solicitó", escapeHtml(d.solicitante || "")), kv("Aprobó", escapeHtml(d.aprobador || "")),
     kv("Observaciones", escapeHtml(d.observaciones || ""), "span-all"),
@@ -1883,20 +2003,90 @@ function odRender(o) {
   tabla.tHead.innerHTML = `<tr>${cols.map((c) => `<th class="${c.num ? "num" : ""}">${c.l}</th>`).join("")}</tr>`;
   tabla.tBodies[0].innerHTML = d.detalles.map((x, i) => `<tr><td class="muted num">${i + 1}</td><td class="mono trunc">${vacio(x.codigo_proveedor)}</td>
       <td class="trunc" title="${escapeHtml(x.descripcion)}">${escapeHtml(x.descripcion)}</td><td class="num">${fmtCant(x.cantidad)}</td>
-      <td class="num">${fmtMoneda(x.precio_unitario)}</td><td class="num">${fmtMoneda(x.subtotal)}</td><td>${vacio(x.centro_costo_id)}</td>
+      <td class="num">${fmtMoneda(x.precio_unitario, moneda)}</td><td class="num">${fmtMoneda(x.subtotal, moneda)}</td><td>${vacio(x.centro_costo_id)}</td>
       <td class="trunc mono" title="${escapeHtml(x.solicitudes)}">${vacio(x.solicitudes)}</td></tr>`).join("");
-  tabla.tFoot.innerHTML = `<tr><td colspan="5" class="right">Total neto s/IVA</td><td class="num">${fmtMoneda(total)}</td><td colspan="2"></td></tr>`;
+  tabla.tFoot.innerHTML = `<tr><td colspan="5" class="right">Total neto s/IVA</td><td class="num">${fmtMoneda(total, moneda)}</td><td colspan="2"></td></tr>`;
+  odTc(d, total, anulada);
   const scs = unicos(d.detalles.flatMap((x) => String(x.solicitudes || "").split(",")));
   $("#od-solicitudes").innerHTML = scs.length
     ? `<div class="chip-row">${scs.map((n) => (VISTAS.solicitudes() ? `<a class="chip mono" href="#solicitudes/${escapeHtml(n)}">${escapeHtml(n)}</a>` : `<span class="chip mono">${escapeHtml(n)}</span>`)).join("")}</div>`
     : `<div class="empty-state" style="padding:var(--s3)">${icon("link")}<b>Sin solicitudes vinculadas</b>Los artículos de esta orden no se vincularon con ítems de solicitud.</div>`;
   $("#od-historial").innerHTML = d.historial.length ? d.historial.map(odEvento).join("") : '<li><span class="tl-dot"></span><div class="tl-meta">Sin movimientos registrados</div></li>';
 }
+// Tarjeta de moneda: TC post-emisión (OC en USD) o asignación de moneda (OC histórica «a revisar»).
+function odTc(d, total, anulada) {
+  const card = $("#od-tc");
+  const kv = (dt, dd) => `<div><dt>${dt}</dt><dd>${dd}</dd></div>`;
+  if (!SIMBOLO[d.moneda]) {
+    const puede = (esDev || tipoUsuario === "ADMINISTRADOR") && P.editarOc();
+    card.hidden = false;
+    card.innerHTML = `<div class="card-head"><div><h2 class="card-title">Moneda a revisar</h2>
+        <p class="card-sub">Esta orden es anterior a la moneda estructurada y su texto no permite deducirla. No entra en ningún total hasta asignarla.</p></div></div>
+      <div class="card-body stack"><dl class="kv">${kv("Texto original", d.moneda_original ? `«${escapeHtml(d.moneda_original)}»` : '<span class="muted">Vacío</span>')}</dl>
+      ${puede ? `<div style="display:flex;flex-wrap:wrap;gap:var(--s2)"><button type="button" class="btn" data-asignar-moneda="ARS">Es en pesos (ARS)</button><button type="button" class="btn" data-asignar-moneda="USD">Es en dólares (USD)</button></div>
+        <p class="help">La asignación se hace una sola vez y queda en el historial.</p>` : '<p class="help">Solo un administrador puede asignarle la moneda.</p>'}</div>`;
+    return;
+  }
+  if (d.moneda !== "USD") { card.hidden = true; card.innerHTML = ""; return; }
+  const puede = P.editarOc() && !anulada;
+  const tiene = !!d.tc_valor;
+  card.hidden = false;
+  card.innerHTML = `<div class="card-head"><div><h2 class="card-title">Tipo de cambio</h2>
+      <p class="card-sub">Se carga cuando se conoce (al facturar o pagar). Sin TC, la orden queda fuera del total consolidado en pesos.</p></div>
+      ${puede ? `<button type="button" class="btn btn-sm" id="od-tc-editar">${icon("pencil", "i-sm")}${tiene ? "Corregir" : "Cargar tipo de cambio"}</button>` : ""}</div>
+    <div class="card-body stack">
+      ${tiene ? `<dl class="kv">
+        ${kv("TC vendedor", `<span class="num">${fmtMoneda(d.tc_valor, "ARS")}</span> por US$ 1`)}${kv("Tipo", escapeHtml(TC_TIPOS[d.tc_tipo] || d.tc_tipo || ""))}
+        ${kv("Fuente", escapeHtml(TC_FUENTES[d.tc_fuente] || d.tc_fuente || ""))}${kv("Fecha del TC", fmtDia(d.tc_fecha))}
+        ${kv("Equivalente en pesos", `<span class="num">${fmtMoneda(total * d.tc_valor, "ARS")}</span>`)}
+        ${kv("Cargado por", escapeHtml([d.tc_cargado_por, d.tc_cargado_en && fmtDiaHora(d.tc_cargado_en)].filter(Boolean).join(" · ")))}</dl>`
+      : `<div class="callout warn" style="margin:0">${icon("alert")}<div>Sin tipo de cambio cargado.</div></div>`}
+      <form class="form-grid" id="od-tc-form" hidden novalidate>
+        <label class="field"><span class="req">TC vendedor ($ por US$ 1)</span><input class="input num" id="od-tc-valor" inputmode="decimal" required></label>
+        <label class="field"><span class="req">Tipo</span><select class="select" id="od-tc-tipo">${Object.entries(TC_TIPOS).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>
+        <label class="field"><span class="req">Fuente</span><select class="select" id="od-tc-fuente"><option value="">Seleccionar</option>${Object.entries(TC_FUENTES).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>
+        <label class="field"><span class="req">Fecha del TC</span><input type="date" class="input" id="od-tc-fecha" required></label>
+        <div class="span-all" style="display:flex;flex-wrap:wrap;gap:var(--s2)"><button type="submit" class="btn btn-primary">Guardar tipo de cambio</button><button type="button" class="btn btn-ghost" id="od-tc-cancelar">Cancelar</button></div>
+      </form></div>`;
+}
+function odTcAbrir() {
+  const d = OR.det, f = $("#od-tc-form");
+  f.hidden = false;
+  $("#od-tc-valor").value = d.tc_valor ? fmtImporte(d.tc_valor) : "";
+  $("#od-tc-tipo").value = d.tc_tipo || "DIVISA";
+  $("#od-tc-fuente").value = d.tc_fuente || "";
+  $("#od-tc-fecha").value = d.tc_fecha || hoyIso();
+  $("#od-tc-valor").focus();
+}
+async function odTcGuardar() {
+  const d = OR.det;
+  const valor = leerNumero($("#od-tc-valor").value);
+  if (valor == null || valor <= 0) { toast("El tipo de cambio debe ser un número mayor que cero.", "error"); $("#od-tc-valor").focus(); return; }
+  if (!$("#od-tc-fuente").value) { toast("Indicá la fuente del tipo de cambio.", "error"); $("#od-tc-fuente").focus(); return; }
+  if (!$("#od-tc-fecha").value) { toast("Indicá la fecha del tipo de cambio.", "error"); $("#od-tc-fecha").focus(); return; }
+  try {
+    await enviar(`/compras/ordenes-compra/${d.id}/tipo-cambio`, "PUT", { tc_valor: valor, tc_tipo: $("#od-tc-tipo").value, tc_fuente: $("#od-tc-fuente").value, tc_fecha: $("#od-tc-fecha").value });
+    await orRecargar();
+    await odAbrir(d.numero_oc);
+    toast(`Tipo de cambio de ${d.numero_oc} guardado`);
+  } catch (e) { toast(e.message || "No se pudo guardar el tipo de cambio.", "error"); }
+}
+async function odAsignarMoneda(moneda) {
+  const d = OR.det;
+  if (!(await confirmar(`¿${d.numero_oc} es en ${etiquetaMoneda(moneda)}?`, "La moneda se asigna una sola vez y no se puede cambiar después. Queda registrada en el historial."))) return;
+  try {
+    await enviar(`/compras/ordenes-compra/${d.id}/moneda`, "POST", { moneda });
+    await orRecargar();
+    await odAbrir(d.numero_oc);
+    toast(`${d.numero_oc}: moneda asignada (${moneda})`);
+  } catch (e) { toast(e.message || "No se pudo asignar la moneda.", "error"); }
+}
 const ETIQUETAS_HIST = {
   proveedor_id: "Proveedor", cotizacion: "Cotización", moneda: "Moneda", tipo_cambio: "Tipo de cambio", forma_pago: "Forma de pago",
   lugar_entrega: "Lugar de entrega", transporte: "Transporte", validez_oferta: "Validez de la oferta", observaciones: "Observaciones",
   solicitante: "Solicitó", aprobador: "Aprobó", codigo_proveedor: "Código proveedor", descripcion: "Descripción", cantidad: "Cantidad",
   precio_unitario: "Precio unitario", centro_costo_id: "Centro de costo", detalles: "Artículos",
+  clausula_tc: "Cláusula de tipo de cambio", tc_valor: "TC vendedor", tc_tipo: "Tipo de TC", tc_fuente: "Fuente del TC", tc_fecha: "Fecha del TC",
 };
 function valorHist(v) {
   if (v === null || v === undefined || v === "") return '<span class="muted">Sin datos</span>';
@@ -1908,7 +2098,15 @@ function odEvento(h) {
   const t = fold(h.accion);
   const dot = t === "anulada" ? "bad" : t === "editada" ? "warn" : "";
   let cuerpo = "";
-  if (t === "editada") {
+  if (t.startsWith("tipo de cambio")) {
+    try {
+      const det = JSON.parse(h.detalle);
+      const tcTexto = (x) => [`${fmtMoneda(x.tc_valor, "ARS")} por US$ 1`, TC_TIPOS[x.tc_tipo] || x.tc_tipo, TC_FUENTES[x.tc_fuente] || x.tc_fuente, fmtDia(x.tc_fecha)].filter(Boolean).map(escapeHtml).join(" · ");
+      cuerpo = det.anterior && det.anterior.tc_valor != null
+        ? `<div class="tl-body"><b>Antes:</b> ${tcTexto(det.anterior)}<br><b>Después:</b> ${tcTexto(det.actualizado)}</div>`
+        : `<div class="tl-body">${tcTexto(det.actualizado)}</div>`;
+    } catch { cuerpo = `<div class="tl-body">${escapeHtml(h.detalle)}</div>`; }
+  } else if (t === "editada") {
     try {
       const det = JSON.parse(h.detalle);
       cuerpo = `<div class="tl-body"><b>Motivo:</b> ${escapeHtml(det.motivo || "Sin motivo")}</div>
@@ -1943,9 +2141,11 @@ async function deAbrir() {
     DE.combos.aprobador = SMG.combobox($("#de-aprobador"), { opciones: () => personalOpciones(true), libre: true });
   }
   DE.combos.proveedor.fijar(d.proveedor_id);
-  const campos = { cotizacion: "cotizacion", moneda: "moneda", "forma-pago": "forma_pago", "lugar-entrega": "lugar_entrega", transporte: "transporte", validez: "validez_oferta", solicitante: "solicitante", observaciones: "observaciones" };
+  $("#de-moneda").value = SIMBOLO[d.moneda] ? d.moneda : "";
+  $("#de-clausula-campo").hidden = d.moneda !== "USD";
+  clausulaCargar("de", d.clausula_tc);
+  const campos = { cotizacion: "cotizacion", "forma-pago": "forma_pago", "lugar-entrega": "lugar_entrega", transporte: "transporte", validez: "validez_oferta", solicitante: "solicitante", observaciones: "observaciones" };
   Object.entries(campos).forEach(([id, k]) => { $(`#de-${id}`).value = d[k] || ""; });
-  $("#de-tipo-cambio").value = d.tipo_cambio ? fmtImporte(d.tipo_cambio) : "";
   const ariel = (S.meta?.personal || []).find((p) => esArielVillagra(p.nombre));
   DE.combos.aprobador.fijar(d.aprobador || (ariel ? ariel.nombre : ""));
   $("#de-motivo").value = "";
@@ -1969,9 +2169,9 @@ function deTotales() {
   $$("#de-tabla tbody tr").forEach((tr) => {
     const n = (leerNumero(tr.querySelector('[data-c="cantidad"]').value) || 0) * (leerNumero(tr.querySelector('[data-c="precio"]').value) || 0);
     total += n;
-    tr.querySelector("[data-neto]").textContent = fmtMoneda(n);
+    tr.querySelector("[data-neto]").textContent = fmtMoneda(n, OR.det?.moneda ?? null);
   });
-  $("#de-tabla").tFoot.innerHTML = `<tr><td colspan="5" class="right">Total neto s/IVA</td><td class="num">${fmtMoneda(total)}</td><td></td></tr>`;
+  $("#de-tabla").tFoot.innerHTML = `<tr><td colspan="5" class="right">Total neto s/IVA</td><td class="num">${fmtMoneda(total, OR.det?.moneda ?? null)}</td><td></td></tr>`;
 }
 async function deGuardar() {
   const d = OR.det, motivo = $("#de-motivo").value.trim();
@@ -1985,13 +2185,14 @@ async function deGuardar() {
     centro_costo_id: tr.dataset.cc || null,
   }));
   if (detalles.some((x) => x.cantidad == null || x.precio_unitario == null)) { toast("Revisá cantidades y precios: deben ser números.", "error"); return; }
-  const tc = leerNumero($("#de-tipo-cambio").value);
+  const clausulaDe = d.moneda === "USD" ? clausulaLeer("de") : "";
+  if (clausulaDe == null) return;
   const b = $("#de-guardar");
   b.disabled = true;
   try {
     await enviar(`/compras/ordenes-compra/${d.id}/editar`, "PUT", {
-      motivo, proveedor_id: prov.v, cotizacion: $("#de-cotizacion").value.trim(), moneda: $("#de-moneda").value.trim(),
-      tipo_cambio: tc == null ? "" : tc, forma_pago: $("#de-forma-pago").value.trim(), lugar_entrega: $("#de-lugar-entrega").value.trim(),
+      motivo, proveedor_id: prov.v, cotizacion: $("#de-cotizacion").value.trim(),
+      clausula_tc: clausulaDe, forma_pago: $("#de-forma-pago").value.trim(), lugar_entrega: $("#de-lugar-entrega").value.trim(),
       transporte: $("#de-transporte").value.trim(), validez_oferta: $("#de-validez").value.trim(), solicitante: $("#de-solicitante").value.trim(),
       aprobador: $("#de-aprobador").value.trim(), observaciones: $("#de-observaciones").value.trim(), detalles,
     });
@@ -2163,7 +2364,8 @@ const VISTA_FN = {
 function enlazar() {
   // ---- panel
   $("#pd-filtros").addEventListener("submit", (e) => { e.preventDefault(); PD.data = null; pdCargar(); });
-  $("#pd-limpiar").addEventListener("click", () => { $("#pd-desde").value = ""; $("#pd-hasta").value = ""; PD.ccCombo && PD.ccCombo.limpiar(); pdCargar(); });
+  $("#pd-limpiar").addEventListener("click", () => { $("#pd-desde").value = ""; $("#pd-hasta").value = ""; $("#pd-moneda").value = ""; PD.ccCombo && PD.ccCombo.limpiar(); pdCargar(); });
+  $("#pd-moneda").addEventListener("change", () => { PD.data = null; pdCargar(); });
   $("#pd-actualizar").addEventListener("click", pdCargar);
   $("#pd-exportar").addEventListener("click", (e) => abrirMenu($("#menu-pd-exportar"), e.currentTarget));
   $("#menu-pd-exportar").addEventListener("click", async (e) => {
@@ -2307,8 +2509,9 @@ function enlazar() {
     if (!$("#oc-lineas").children.length) ocAgregarLinea();
     ocActualizar();
   });
-  $("#oc-moneda").addEventListener("input", ocActualizar);
-  $("#oc-tipo-cambio").addEventListener("change", (e) => { const n = leerNumero(e.target.value); if (n != null) e.target.value = fmtImporte(n); });
+  $("#oc-moneda").addEventListener("change", ocActualizar);
+  clausulaCargar("oc", "");
+  ["oc", "de"].forEach((pref) => $(`#${pref}-clausula`).addEventListener("change", () => clausulaSync(pref)));
   $("#oc-editar-prov").addEventListener("click", () => {
     const p = OC.combos.proveedor.valor && S.proveedores.find((x) => String(x.id) === String(OC.combos.proveedor.valor.v));
     if (p) dpAbrir(p, { alGuardar: (g) => { OC.combos.proveedor.fijar(g.id); ocProveedorElegido(OC.combos.proveedor.valor); } });
@@ -2326,13 +2529,16 @@ function enlazar() {
   // ---- órdenes
   $("#or-q").addEventListener("input", (e) => { OR.f.q = e.target.value; orAplicar(); });
   $("#or-f-estado").addEventListener("change", (e) => { OR.f.estado = e.target.value; orAplicar(); });
+  $("#or-f-moneda").addEventListener("change", (e) => { OR.f.moneda = e.target.value; orAplicar(); });
+  $("#or-f-cc").addEventListener("change", (e) => { OR.f.cc = e.target.value; orAplicar(); });
   $("#or-desde").addEventListener("change", (e) => { OR.f.desde = e.target.value; orAplicar(); });
   $("#or-hasta").addEventListener("change", (e) => { OR.f.hasta = e.target.value; orAplicar(); });
   $("#or-limpiar").addEventListener("click", orLimpiar);
   $("#or-actualizar").addEventListener("click", () => orRecargar().catch((e) => toast(e.message, "error")));
   $("#or-exportar").addEventListener("click", () => exportarCsv("ordenes_compra", [
     ["N.º OC", (o) => o.numero_oc], ["Fecha", (o) => fmtDia(o.fecha)], ["Proveedor", (o) => o.proveedor], ["Estado", estadoOc],
-    ["Ítems", (o) => o.cantidad_items], ["Total neto", (o) => fmtImporte(o.total_neto)],
+    ["Ítems", (o) => o.cantidad_items], ["Moneda", (o) => o.moneda || "A revisar"], ["Total neto", (o) => fmtImporte(o.total_neto)],
+    ["TC vendedor", (o) => (o.tc_valor ? fmtImporte(o.tc_valor) : "")], ["Tipo de TC", (o) => (o.tc_valor ? TC_TIPOS[o.tc_tipo] || "" : "")],
   ], orLista.ordenadas()));
   $("#menu-or-fila").addEventListener("click", (e) => {
     const b = e.target.closest("[data-act]");
@@ -2345,6 +2551,13 @@ function enlazar() {
     ir(`#ordenes/${o.numero_oc}`);
   });
   $("#od-pdf").addEventListener("click", () => OR.det && ocPdf(OR.det.id, OR.det.numero_oc));
+  $("#od-tc").addEventListener("click", (e) => {
+    if (e.target.closest("#od-tc-editar")) odTcAbrir();
+    else if (e.target.closest("#od-tc-cancelar")) $("#od-tc-form").hidden = true;
+    else if (e.target.closest("[data-asignar-moneda]")) odAsignarMoneda(e.target.closest("[data-asignar-moneda]").dataset.asignarMoneda);
+  });
+  $("#od-tc").addEventListener("submit", (e) => { e.preventDefault(); odTcGuardar(); });
+  $("#od-tc").addEventListener("change", (e) => { if (e.target.id === "od-tc-valor") { const n = leerNumero(e.target.value); if (n != null) e.target.value = fmtImporte(n); } });
   $("#od-editar").addEventListener("click", deAbrir);
   $("#od-anular").addEventListener("click", odAnular);
   $("#de-tabla").addEventListener("input", deTotales);

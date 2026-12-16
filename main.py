@@ -31,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 import supervisor_obra
+import compras_moneda
 
 BASE_DIR = os.path.dirname(__file__)
 load_dotenv(os.path.join(BASE_DIR, ".env"))
@@ -2514,6 +2515,7 @@ def init_sqlite():
                 migrar_vehiculos_activo(conn)
                 migrar_mantenimiento(conn)
                 supervisor_obra.migrar(conn)  # después de vehículos, centros y tipos de equipo
+                compras_moneda.migrar(conn)  # moneda ARS/USD de las OC (ver compras_moneda.py)
                 sembrar_configuracion_almacen(conn)
                 try:
                     conn.commit()
@@ -9556,6 +9558,7 @@ def compras_dashboard(
     desde: str = Query(None),
     hasta: str = Query(None),
     centro_costo_id: str = Query(None),
+    moneda: str = Query(None),
 ):
     _requiere_accion_compras_por_tipo(request, "dashboard", "ver", {"ADMINISTRADOR", "SUPERVISOR", "ASISTENTE"})
 
@@ -9597,6 +9600,11 @@ def compras_dashboard(
         if cc_id_val is not None:
             oc_where.append("EXISTS (SELECT 1 FROM OrdenCompraDetalle ocd WHERE ocd.orden_compra_id = oc.id AND ocd.centro_costo_id = ?)")
             oc_params.append(cc_id_val)
+        moneda_val = str(moneda or "").strip().upper()
+        moneda_val = moneda_val if moneda_val in compras_moneda.MONEDAS else None
+        if moneda_val:
+            oc_where.append("oc.moneda = ?")
+            oc_params.append(moneda_val)
         oc_where_clause = ("WHERE " + " AND ".join(oc_where)) if oc_where else ""
 
         # Filtros para detalles de ítems de solicitud
@@ -9643,28 +9651,8 @@ def compras_dashboard(
             d_params
         ).fetchone()["total"]
 
-        # Total neto
-        tot_neto_where = ["UPPER(COALESCE(oc.estado, '')) <> 'ANULADA'"]
-        tot_neto_params = []
-        if desde_val:
-            tot_neto_where.append("substr(oc.fecha, 1, 10) >= ?")
-            tot_neto_params.append(desde_val)
-        if hasta_val:
-            tot_neto_where.append("substr(oc.fecha, 1, 10) <= ?")
-            tot_neto_params.append(hasta_val)
-        if cc_id_val is not None:
-            tot_neto_where.append("ocd.centro_costo_id = ?")
-            tot_neto_params.append(cc_id_val)
-
-        total_neto = conn.execute(
-            f'''
-            SELECT COALESCE(SUM(ocd.subtotal), 0) AS total
-            FROM OrdenCompra oc
-            INNER JOIN OrdenCompraDetalle ocd ON ocd.orden_compra_id = oc.id
-            WHERE {' AND '.join(tot_neto_where)}
-            ''',
-            tot_neto_params
-        ).fetchone()["total"]
+        # Totales netos por moneda (nunca se suman ARS y USD sin convertir)
+        montos_oc = compras_moneda.indicadores(conn, desde_val, hasta_val, cc_id_val, moneda_val)
 
         # Solicitudes aprobadas (ítems aprobados)
         d_aprob_where = (d_where[:] if d_where else []) + ["UPPER(COALESCE(d.estado_aprobacion, '')) = 'APROBADA'"]
@@ -9725,6 +9713,7 @@ def compras_dashboard(
                    COALESCE(d.unidad_medida, '') AS unidad_medida,
                    ocd.precio_unitario,
                    ocd.subtotal AS total,
+                   oc.moneda,
                    oc.numero_oc
             FROM solicitud_compra_detalle d
             INNER JOIN solicitud_compra sc ON sc.id = d.id_solicitud
@@ -9825,7 +9814,8 @@ def compras_dashboard(
         "proveedores": proveedores,
         "items_pendientes": items_pendientes,
         "solicitudes_aprobadas": solicitudes_aprobadas,
-        "total_neto": total_neto,
+        "moneda": moneda_val,
+        "montos_oc": montos_oc,
         "estados_solicitudes": [dict(item) for item in estados_solicitudes],
         "estados_items": [dict(item) for item in estados_items],
         "items_por_estado": items_por_estado,
@@ -9892,6 +9882,7 @@ def compras_dashboard_items(
                    COALESCE(d.unidad_medida, '') AS unidad_medida,
                    ocd.precio_unitario,
                    ocd.subtotal AS total,
+                   oc.moneda,
                    oc.numero_oc
             FROM solicitud_compra_detalle d
             INNER JOIN solicitud_compra sc ON sc.id = d.id_solicitud
@@ -10038,7 +10029,8 @@ def compras_dashboard_excel(
                    oc.fecha AS fecha_oc,
                    COALESCE(prov."NOM_PROVEE", '') AS proveedor,
                    ocd.precio_unitario,
-                   ocd.subtotal AS total
+                   ocd.subtotal AS total,
+                   oc.moneda
             FROM solicitud_compra_detalle d
             INNER JOIN solicitud_compra sc ON sc.id = d.id_solicitud
             LEFT JOIN centros_costos cc ON cc.id = d.id_centro_costo
@@ -10073,7 +10065,7 @@ def compras_dashboard_excel(
         "N.º Solicitud", "Fecha Solicitud", "Solicitante", "Centro de Costos",
         "Artículo / Descripción", "Cantidad", "Unidad", "Estado Ítem",
         "Estado Solicitud", "Prioridad", "N.º OC", "Fecha OC",
-        "Proveedor", "Precio Unitario", "Total"
+        "Proveedor", "Moneda", "Precio Unitario", "Total"
     ]
     ws.append(headers)
 
@@ -10113,6 +10105,7 @@ def compras_dashboard_excel(
             fila["numero_oc"] or "",
             (fila["fecha_oc"] or "")[:10],
             fila["proveedor"] or "",
+            (fila["moneda"] or "A revisar") if fila["numero_oc"] else "",
             pu if pu is not None else "",
             tot if tot is not None else ""
         ]
@@ -10121,12 +10114,12 @@ def compras_dashboard_excel(
         for col_idx in range(1, len(headers) + 1):
             cell = ws.cell(row=row_idx, column=col_idx)
             cell.border = thin_border
-            if col_idx in (1, 2, 7, 8, 9, 10, 11, 12):
+            if col_idx in (1, 2, 7, 8, 9, 10, 11, 12, 14):
                 cell.alignment = Alignment(horizontal="center", vertical="center")
-            elif col_idx in (6, 14, 15):
+            elif col_idx in (6, 15, 16):
                 cell.alignment = Alignment(horizontal="right", vertical="center")
-                if col_idx in (14, 15) and isinstance(cell.value, (int, float)):
-                    cell.number_format = '$ #,##0.00'
+                if col_idx in (15, 16) and isinstance(cell.value, (int, float)):
+                    cell.number_format = compras_moneda.formato_excel(fila["moneda"])
                 elif col_idx == 6 and isinstance(cell.value, (int, float)):
                     cell.number_format = '#,##0.00'
 
@@ -10232,6 +10225,8 @@ def compras_listar_ordenes_compra(request: Request):
                    COALESCE(p."NOM_PROVEE", '') AS proveedor,
                    COALESCE(SUM(ocd.subtotal), 0) AS total_neto,
                    COUNT(ocd.id) AS cantidad_items,
+                   oc.moneda, oc.tc_valor, oc.tc_tipo,
+                   COALESCE(GROUP_CONCAT(DISTINCT ocd.centro_costo_id), '') AS centros,
                    (SELECT COUNT(*) FROM OrdenCompraHistorial h
                      WHERE h.orden_compra_id = oc.id AND LOWER(TRIM(h.accion)) = 'editada') AS ediciones
             FROM OrdenCompra oc
@@ -10255,7 +10250,8 @@ def compras_obtener_orden_compra(orden_compra_id: int, request: Request):
             SELECT oc.id, oc.numero_oc, oc.fecha, oc.proveedor_id, oc.cotizacion, oc.moneda,
                    oc.tipo_cambio, oc.forma_pago, oc.lugar_entrega, oc.transporte,
                    oc.validez_oferta, oc.observaciones, oc.solicitante, oc.aprobador,
-                   oc.estado, oc.fecha_creacion,
+                   oc.estado, oc.fecha_creacion, oc.moneda_original, oc.clausula_tc,
+                   oc.tc_valor, oc.tc_tipo, oc.tc_fuente, oc.tc_fecha, oc.tc_cargado_por, oc.tc_cargado_en,
                    COALESCE(p."NOM_PROVEE", '') AS proveedor,
                    COALESCE(p."DOMICILIO", '') AS domicilio,
                    COALESCE(p."TELÉFONO_1", '') AS telefono_1,
@@ -10382,23 +10378,26 @@ async def compras_editar_orden_compra(orden_compra_id: int, request: Request):
         if len(originales) != len(detalles) or {int(item.get("id") or 0) for item in detalles} != {int(item["id"]) for item in originales}:
             raise HTTPException(status_code=400, detail="No se pueden agregar ni quitar artículos al editar la orden.")
 
+        if "moneda" in payload and str(payload.get("moneda") or "").strip().upper() != str(orden["moneda"] or "").strip().upper():
+            raise HTTPException(status_code=400, detail="La moneda de una orden emitida no se puede modificar: anulala y emití una nueva.")
+        clausula_tc = str(payload.get("clausula_tc") or "").strip() if orden["moneda"] == "USD" else ""
         anterior = {
-            "proveedor_id": orden["proveedor_id"], "cotizacion": orden["cotizacion"], "moneda": orden["moneda"],
-            "tipo_cambio": orden["tipo_cambio"], "forma_pago": orden["forma_pago"], "lugar_entrega": orden["lugar_entrega"],
+            "proveedor_id": orden["proveedor_id"], "cotizacion": orden["cotizacion"], "clausula_tc": orden["clausula_tc"],
+            "forma_pago": orden["forma_pago"], "lugar_entrega": orden["lugar_entrega"],
             "transporte": orden["transporte"], "validez_oferta": orden["validez_oferta"], "observaciones": orden["observaciones"],
             "solicitante": orden["solicitante"], "aprobador": orden["aprobador"],
             "detalles": [dict(item) for item in originales],
         }
         conn.execute(
             '''
-            UPDATE OrdenCompra SET proveedor_id = ?, cotizacion = ?, moneda = ?, tipo_cambio = ?,
+            UPDATE OrdenCompra SET proveedor_id = ?, cotizacion = ?, clausula_tc = ?,
                 forma_pago = ?, lugar_entrega = ?, transporte = ?, validez_oferta = ?, observaciones = ?,
                 solicitante = ?, aprobador = ?
             WHERE id = ?
             ''',
             (
-                proveedor_id, str(payload.get("cotizacion") or ""), str(payload.get("moneda") or ""),
-                payload.get("tipo_cambio") or None, str(payload.get("forma_pago") or ""),
+                proveedor_id, str(payload.get("cotizacion") or ""), clausula_tc or None,
+                str(payload.get("forma_pago") or ""),
                 str(payload.get("lugar_entrega") or ""), str(payload.get("transporte") or ""),
                 str(payload.get("validez_oferta") or ""), str(payload.get("observaciones") or ""),
                 str(payload.get("solicitante") or ""), str(payload.get("aprobador") or ""), orden_compra_id,
@@ -10423,6 +10422,9 @@ async def compras_editar_orden_compra(orden_compra_id: int, request: Request):
             )
         actualizado = dict(payload)
         actualizado.pop("motivo", None)
+        actualizado.pop("moneda", None)
+        actualizado.pop("tipo_cambio", None)
+        actualizado["clausula_tc"] = clausula_tc
         _registrar_orden_compra_historial(
             conn, orden_compra_id, "Editada",
             json.dumps({"motivo": motivo, "anterior": anterior, "actualizado": actualizado}, ensure_ascii=False, default=str),
@@ -10430,6 +10432,74 @@ async def compras_editar_orden_compra(orden_compra_id: int, request: Request):
         )
         conn.commit()
     return {"mensaje": "Orden de compra actualizada"}
+
+
+@app.put("/compras/ordenes-compra/{orden_compra_id}/tipo-cambio")
+async def compras_cargar_tipo_cambio_oc(orden_compra_id: int, request: Request):
+    """Carga (o corrige) el tipo de cambio de una OC en USD ya emitida. Queda quién y cuándo."""
+    perfil = _requiere_accion_compras_por_tipo(request, "ordenes_compra_emitidas", "editar", {"ADMINISTRADOR", "SUPERVISOR"})
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    try:
+        datos = compras_moneda.validar_tc(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    usuario = str(perfil.get("nombre_apellido") or perfil.get("usuario") or "").strip()
+    with get_sqlite_connection() as conn:
+        _ensure_orden_compra_historial(conn)
+        orden = conn.execute("SELECT * FROM OrdenCompra WHERE id = ?", (orden_compra_id,)).fetchone()
+        if orden is None:
+            raise HTTPException(status_code=404, detail="Orden de compra no encontrada.")
+        if orden["moneda"] != "USD":
+            raise HTTPException(status_code=400, detail="El tipo de cambio solo se carga en órdenes en dólares.")
+        if str(orden["estado"] or "").strip().upper() == "ANULADA":
+            raise HTTPException(status_code=400, detail="La orden está anulada.")
+        ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn.execute(
+            '''
+            UPDATE OrdenCompra SET tc_valor = ?, tc_tipo = ?, tc_fuente = ?, tc_fecha = ?, tc_cargado_por = ?, tc_cargado_en = ?
+            WHERE id = ?
+            ''',
+            (datos["tc_valor"], datos["tc_tipo"], datos["tc_fuente"], datos["tc_fecha"], usuario, ahora, orden_compra_id),
+        )
+        anterior = {k: orden[k] for k in ("tc_valor", "tc_tipo", "tc_fuente", "tc_fecha")}
+        accion = "Tipo de cambio corregido" if orden["tc_valor"] else "Tipo de cambio cargado"
+        _registrar_orden_compra_historial(
+            conn, orden_compra_id, accion,
+            json.dumps({"anterior": anterior, "actualizado": datos}, ensure_ascii=False, default=str), perfil,
+        )
+        conn.commit()
+    return {"mensaje": accion, **datos, "tc_cargado_por": usuario, "tc_cargado_en": ahora}
+
+
+@app.post("/compras/ordenes-compra/{orden_compra_id}/moneda")
+async def compras_asignar_moneda_oc(orden_compra_id: int, request: Request):
+    """Asigna la moneda a una OC histórica que quedó «a revisar». Solo administradores y una sola vez."""
+    perfil = _requiere_accion_compras_por_tipo(request, "ordenes_compra_emitidas", "editar", {"ADMINISTRADOR"})
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    try:
+        moneda_oc = compras_moneda.normalizar(payload.get("moneda"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    with get_sqlite_connection() as conn:
+        _ensure_orden_compra_historial(conn)
+        orden = conn.execute("SELECT id, moneda, moneda_original FROM OrdenCompra WHERE id = ?", (orden_compra_id,)).fetchone()
+        if orden is None:
+            raise HTTPException(status_code=404, detail="Orden de compra no encontrada.")
+        if orden["moneda"]:
+            raise HTTPException(status_code=400, detail="La orden ya tiene moneda y no se puede modificar.")
+        conn.execute("UPDATE OrdenCompra SET moneda = ? WHERE id = ? AND moneda IS NULL", (moneda_oc, orden_compra_id))
+        _registrar_orden_compra_historial(
+            conn, orden_compra_id, "Moneda asignada",
+            f"Moneda asignada: {compras_moneda.etiqueta(moneda_oc)}. Texto original: «{orden['moneda_original'] or ''}».", perfil,
+        )
+        conn.commit()
+    return {"mensaje": "Moneda asignada", "moneda": moneda_oc}
 
 
 def _proveedor_values(payload):
@@ -10675,8 +10745,10 @@ def generar_pdf_orden_compra(path_pdf, orden, proveedor, detalles, contactos):
         pdf.setFont(font_name, size)
         pdf.drawString(x, y, value)
 
+    moneda_oc = orden.get("moneda")
+
     def money(value):
-        return f"$ {float(value or 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        return compras_moneda.fmt_importe(value, moneda_oc)
 
     def format_date(value):
         try:
@@ -10710,12 +10782,15 @@ def generar_pdf_orden_compra(path_pdf, orden, proveedor, detalles, contactos):
             pdf.drawString(margin, y - 33, f"CUIT: {EMPRESA_MEMBRETE['cuit']}")
             pdf.rect(margin + 325, y - 42, content_width - 325, 48)
             pdf.setFont("Helvetica-BoldOblique", 8)
-            pdf.drawString(margin + 338, y - 13, "N° Orden de Compra:")
-            pdf.drawString(margin + 338, y - 29, "Fecha:")
+            pdf.drawString(margin + 338, y - 8, "N° Orden de Compra:")
+            pdf.drawString(margin + 338, y - 19, "Fecha:")
+            pdf.drawString(margin + 338, y - 30, "Moneda:")
             pdf.drawString(margin + 338, y - 40, "N° Cotización Proveedor:")
             pdf.setFont("Helvetica", 9)
-            pdf.drawString(margin + 470, y - 13, text(orden["numero_oc"]))
-            pdf.drawString(margin + 470, y - 29, format_date(orden["fecha"]))
+            pdf.drawString(margin + 470, y - 8, text(orden["numero_oc"]))
+            pdf.drawString(margin + 470, y - 19, format_date(orden["fecha"]))
+            draw_text(compras_moneda.etiqueta(moneda_oc), margin + 378, y - 30, content_width - 378 - 4, "Helvetica-Bold", 8)
+            pdf.setFont("Helvetica", 9)
             pdf.drawString(margin + 470, y - 40, text(orden["cotizacion"]))
             y -= 55
 
@@ -10784,7 +10859,11 @@ def generar_pdf_orden_compra(path_pdf, orden, proveedor, detalles, contactos):
             pdf.drawString(margin, y, "Observaciones:")
             draw_text(orden["observaciones"], margin + 82, y, content_width - 82, "Helvetica", 8)
             y -= 18
-            for label, value in [("Moneda", orden["moneda"]), ("Tipo de cambio", orden["tipo_cambio"]), ("Forma de pago", orden["forma_pago"]), ("Lugar de entrega", orden["lugar_entrega"]), ("Transporte", orden["transporte"]), ("Validez de la oferta", orden["validez_oferta"])]:
+            condiciones = [("Moneda", compras_moneda.etiqueta(moneda_oc))]
+            if moneda_oc == "USD":
+                condiciones.append(("Cláusula de TC", orden.get("clausula_tc") or "Sin cláusula de tipo de cambio"))
+            condiciones += [("Forma de pago", orden["forma_pago"]), ("Lugar de entrega", orden["lugar_entrega"]), ("Transporte", orden["transporte"]), ("Validez de la oferta", orden["validez_oferta"])]
+            for label, value in condiciones:
                 pdf.setFont("Helvetica-BoldOblique", 7.5)
                 pdf.drawRightString(margin + 95, y, f"{label}:")
                 pdf.rect(margin + 100, y - 4, content_width - 100, 14, fill=0, stroke=1)
@@ -10842,6 +10921,11 @@ async def compras_guardar_orden_compra(request: Request):
     if not isinstance(contactos, list):
         contactos = []
     contactos = [contacto for contacto in contactos if isinstance(contacto, dict)][:2]
+    try:
+        moneda_oc = compras_moneda.normalizar(payload.get("moneda"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    clausula_tc = str(payload.get("clausula_tc") or "").strip() if moneda_oc == "USD" else ""
 
     try:
         with get_sqlite_connection() as conn:
@@ -10865,15 +10949,15 @@ async def compras_guardar_orden_compra(request: Request):
             cur = conn.execute(
                 '''
                 INSERT INTO OrdenCompra (
-                    numero_oc, fecha, proveedor_id, cotizacion, moneda, tipo_cambio,
+                    numero_oc, fecha, proveedor_id, cotizacion, moneda, moneda_original, clausula_tc,
                     forma_pago, lugar_entrega, transporte, validez_oferta, observaciones,
                     solicitante, aprobador, estado
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''',
                 (
                     numero_oc, str(payload.get("fecha") or datetime.now().strftime("%Y-%m-%d")), proveedor_id,
-                    str(payload.get("cotizacion") or ""), str(payload.get("moneda") or "PESOS ARGENTINOS"),
-                    payload.get("tipo_cambio") or None, str(payload.get("forma_pago") or ""),
+                    str(payload.get("cotizacion") or ""), moneda_oc, moneda_oc, clausula_tc or None,
+                    str(payload.get("forma_pago") or ""),
                     str(payload.get("lugar_entrega") or ""), str(payload.get("transporte") or ""),
                     str(payload.get("validez_oferta") or ""), str(payload.get("observaciones") or ""),
                     str(payload.get("solicitante") or ""), str(payload.get("aprobador") or ""), "Emitida",
@@ -10962,8 +11046,8 @@ async def compras_guardar_orden_compra(request: Request):
         "numero_oc": numero_oc,
         "fecha": str(payload.get("fecha") or datetime.now().strftime("%Y-%m-%d")),
         "cotizacion": str(payload.get("cotizacion") or ""),
-        "moneda": str(payload.get("moneda") or "PESOS ARGENTINOS"),
-        "tipo_cambio": str(payload.get("tipo_cambio") or ""),
+        "moneda": moneda_oc,
+        "clausula_tc": clausula_tc,
         "forma_pago": str(payload.get("forma_pago") or ""),
         "lugar_entrega": str(payload.get("lugar_entrega") or ""),
         "transporte": str(payload.get("transporte") or ""),
