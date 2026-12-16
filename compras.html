@@ -1682,7 +1682,8 @@ function dvRender() {
   const sel = new Set(idsFila(tr));
   const enOtras = new Set($$("#oc-lineas tr").filter((x) => x !== tr).flatMap(idsFila));
   const t = fold($("#dv-q").value).split(/\s+/).filter(Boolean);
-  const items = (S.itemsSolicitud || []).filter((it) => { const x = fold(`${it.numero_solicitud} ${it.descripcion_articulo} ${it.centro_costo}`); return t.every((y) => x.includes(y)); });
+  // Solo los pendientes de gestionar (más los ya marcados en esta fila): los gestionados alargarían la lista
+  const items = (S.itemsSolicitud || []).filter((it) => sel.has(it.id) || it.estado_gestion === "Pendiente de gestionar").filter((it) => { const x = fold(`${it.numero_solicitud} ${it.descripcion_articulo} ${it.centro_costo}`); return t.every((y) => x.includes(y)); });
   const tabla = $("#dv-tabla");
   const cols = [{ w: 40 }, { l: "Solicitud", w: 120 }, { l: "Artículo", w: 240, flex: true }, { l: "Cant.", w: 110, num: true }, { l: "C.C.", w: 170 }, { l: "Estado", w: 190 }];
   SMG.columnasTabla(tabla, tabla.querySelector("colgroup"), cols);
@@ -1696,7 +1697,7 @@ function dvRender() {
       <td class="mono">${escapeHtml(it.numero_solicitud)}</td><td class="trunc" title="${escapeHtml(it.descripcion_articulo)}">${escapeHtml(it.descripcion_articulo)}</td>
       <td class="num">${fmtCant(it.cantidad)} ${escapeHtml(it.unidad_medida)}</td><td class="trunc" title="${escapeHtml(it.centro_costo)}">${vacio(it.centro_costo)}</td>
       <td>${chipEstado(it.estado_gestion)}</td></tr>`;
-  }).join("") : `<tr><td class="empty" colspan="6"><b>No se encontraron ítems</b>Probá con otra búsqueda.</td></tr>`;
+  }).join("") : `<tr><td class="empty" colspan="6"><b>No se encontraron ítems pendientes de gestionar</b>${t.length ? "Probá con otra búsqueda." : "Todos los ítems aprobados ya están gestionados."}</td></tr>`;
   $("#dv-cuenta").textContent = `${sel.size} de ${MAX_VINCULOS} seleccionados`;
 }
 function dvAlternar(id, marcar) {
