@@ -329,6 +329,10 @@ async function cargar() {
     pintarKpis(r);
     pintarAlertas(r.alertas);
     pintarGraficos(r);
+    if (r.errores && r.errores.length) {
+      r.errores.forEach((x) => console.error(`Dashboard ejecutivo · ${x.seccion}: ${x.detalle}`));
+      toast(`No se pudo calcular: ${r.errores.map((x) => `${x.seccion} (${x.detalle})`).join(" · ")}`, "error");
+    }
   } catch (e) {
     if (n !== pedido) return;
     toast(e.message || "No se pudo cargar el dashboard", "error");

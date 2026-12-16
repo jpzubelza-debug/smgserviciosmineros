@@ -15,6 +15,7 @@ con los de su pantalla.
 
 El control documental (SICOP) queda afuera a pedido del usuario.
 """
+import sqlite3
 from collections import defaultdict
 from datetime import date, timedelta
 
@@ -96,9 +97,15 @@ def produccion(conn, desde, hasta, desde_ant, hasta_ant):
     por_mes = {r[0]: r[1] for r in conn.execute(
         f"""SELECT substr(h.fecha_parte, 1, 7), SUM({HS_PARTE}) FROM horas_maquinas h
             WHERE {BASE_PARTES} AND h.fecha_parte BETWEEN ? AND ? GROUP BY 1""", (inicio, fin))}
+    # centro_costo_id existe solo en algunas bases (partes importados); si falta, se agrupa por la obra del parte.
+    columnas = {r[1] for r in conn.execute("PRAGMA table_info(horas_maquinas)")}
+    if "centro_costo_id" in columnas:
+        centro_sql, join_sql = "cc.nombre, ", "LEFT JOIN centros_costos cc ON cc.id = h.centro_costo_id"
+    else:
+        centro_sql, join_sql = "", ""
     por_centro = conn.execute(
-        f"""SELECT COALESCE(cc.nombre, NULLIF(TRIM(h.obra), ''), 'Sin obra en el parte') AS centro, SUM({HS_PARTE}) AS hs
-            FROM horas_maquinas h LEFT JOIN centros_costos cc ON cc.id = h.centro_costo_id
+        f"""SELECT COALESCE({centro_sql}NULLIF(TRIM(h.obra), ''), 'Sin obra en el parte') AS centro, SUM({HS_PARTE}) AS hs
+            FROM horas_maquinas h {join_sql}
             WHERE {BASE_PARTES} AND h.fecha_parte BETWEEN ? AND ?
             GROUP BY 1 ORDER BY hs DESC""", (desde.isoformat(), hasta.isoformat())).fetchall()
     return {
@@ -303,18 +310,40 @@ def resumen(conn, desde=None, hasta=None, hoy=None):
     hasta_ant = desde - timedelta(days=1)
     desde_ant = hasta_ant - timedelta(days=dias)
 
-    fl = flota(conn)
-    dt = dotacion(conn, hoy)
-    ocs = ordenes_cliente(conn, hoy)
+    # Cada sección se calcula por separado: si el esquema de una base no la soporta,
+    # esa sección queda vacía y se informa en "errores", sin tirar el resto del tablero.
+    errores = []
+
+    def seccion(nombre, fn, vacio):
+        try:
+            return fn()
+        except (sqlite3.Error, KeyError, TypeError, ValueError) as exc:
+            errores.append({"seccion": nombre, "detalle": str(exc)})
+            return vacio
+
+    sin_monto = {"cantidad": 0, "total": 0}
+    fl = seccion("Flota", lambda: flota(conn), {
+        "total": 0, "estados": {}, "disponibilidad": None, "por_proyecto": [], "fuera_de_servicio": [],
+        "ot_activas": 0, "novedades_abiertas": 0, "preventivos_vencidos": 0, "preventivos_proximos": 0})
+    dt = seccion("Dotación", lambda: dotacion(conn, hoy), {
+        "fecha": hoy.isoformat(), "requerido": 0, "cubierto": 0, "faltante": 0, "cobertura": None, "centros": []})
+    ocs = seccion("OC de clientes", lambda: ordenes_cliente(conn, hoy), [])
     return {
         "desde": desde.isoformat(), "hasta": hasta.isoformat(), "hoy": hoy.isoformat(),
         "desde_anterior": desde_ant.isoformat(), "hasta_anterior": hasta_ant.isoformat(),
-        "produccion": produccion(conn, desde, hasta, desde_ant, hasta_ant),
-        "certificacion": certificacion(conn, desde, hasta, desde_ant, hasta_ant),
+        "produccion": seccion("Producción", lambda: produccion(conn, desde, hasta, desde_ant, hasta_ant), {
+            "horas": 0, "partes": 0, "equipos": 0, "horas_sin_control": 0, "partes_sin_control": 0,
+            "horas_anterior": 0, "horas_por_mes": [], "horas_por_centro": []}),
+        "certificacion": seccion("Certificación", lambda: certificacion(conn, desde, hasta, desde_ant, hasta_ant),
+                                 {"por_moneda": {}, "por_moneda_anterior": {}, "por_mes": {}}),
         "ordenes_cliente": ocs,
         "flota": fl,
-        "mantenimiento": mantenimiento(conn, hasta),
+        "mantenimiento": seccion("Mantenimiento", lambda: mantenimiento(conn, hasta), {
+            "moneda": "", "costo_mensual": [], "costo_correctivo": 0, "costo_preventivo": 0, "costo_total": 0,
+            "dias_medio_ot": None, "ot_finalizadas": 0}),
         "dotacion": dt,
-        "compras": compras(conn, desde, hasta),
-        "alertas": alertas(conn, hoy, fl, dt, ocs),
+        "compras": seccion("Compras", lambda: compras(conn, desde, hasta),
+                           {"ars": dict(sin_monto), "usd": dict(sin_monto), "solicitudes_en_revision": 0}),
+        "alertas": seccion("Alertas", lambda: alertas(conn, hoy, fl, dt, ocs), []),
+        "errores": errores,
     }
