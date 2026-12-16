@@ -598,8 +598,8 @@ button.meter-row:focus-visible, a.meter-row:focus-visible { outline: 2px solid v
 .timeline .tl-dot.bad { background: var(--danger); }
 .timeline .tl-head { display: flex; align-items: baseline; gap: var(--s2); flex-wrap: wrap; }
 .timeline .tl-head b { font-weight: 600; }
-.timeline .tl-meta { color: var(--text-muted); font-size: 12px; }
-.timeline .tl-body { margin-top: 4px; color: var(--text-muted); line-height: 1.5; max-width: 80ch; }
+.timeline .tl-meta { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.timeline .tl-body { margin-top: 4px; color: var(--text-muted); line-height: 1.5; max-width: 80ch; overflow-wrap: anywhere; }
 .timeline details { margin-top: var(--s2); }
 .timeline summary { cursor: pointer; color: var(--accent); font-size: 12px; font-weight: 500; }
 .diff { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); margin-top: var(--s2); }

@@ -11351,7 +11351,8 @@ def compras_descargar_solicitud_pdf(solicitud_id: int, request: Request):
         motivo = str(item["motivo_rechazo"] or "").strip()
         if motivo:
             detalle_rechazo = f"{motivo} — Rechazado por: {usuario_item}" if usuario_item else motivo
-            motivos_rechazo.append(detalle_rechazo)
+            if detalle_rechazo not in motivos_rechazo:
+                motivos_rechazo.append(detalle_rechazo)
         detalle_pdf.append(
             (
                 str(item["descripcion_articulo"] or ""), str(item["cantidad"] or ""),
@@ -11364,7 +11365,7 @@ def compras_descargar_solicitud_pdf(solicitud_id: int, request: Request):
         ("Observaciones", solicitud["observaciones"]),
     ]
     if motivos_rechazo:
-        bloque_envio.append(("Motivos de rechazo", "; ".join(motivos_rechazo)))
+        bloque_envio.append(("Motivos de rechazo", "\n".join(motivos_rechazo)))
 
     generar_pdf_remito(
         pdf_path,
@@ -11378,17 +11379,14 @@ def compras_descargar_solicitud_pdf(solicitud_id: int, request: Request):
         ],
         detalle_pdf,
         columnas=[("Articulo", 40), ("Cantidad", 270), ("Unidad", 320), ("C.C.", 370), ("C.I.", 415), ("Motivo", 460)],
-        incluir_firmas=True,
-        firma_entrega_nombre="Solicitante",
-        firma_recibe_nombre="Responsable",
         bloque_envio=bloque_envio,
         bloque_envio_titulo="Resumen de Compra",
         bloque_pie_izq=[("Estado", solicitud["estado"])],
-        bloque_pie_der=[("Total de items", str(len(items)))],
-        observaciones_pie=solicitud["observaciones"],
+        bloque_pie_der=[("Total de ítems", str(len(items)))],
         departamento="Departamento de Compras",
         usuario_pie=f"Usuario {str(perfil.get('usuario') or perfil.get('nombre_apellido') or '').strip()}".strip(),
         columnas_multilinea={0, 5},
+        layout_compacto=True,
     )
 
     return FileResponse(
@@ -11707,17 +11705,14 @@ async def compras_emitir(request: Request):
         cabecera,
         detalle_pdf,
         columnas=columnas,
-        incluir_firmas=True,
-        firma_entrega_nombre="Solicitante",
-        firma_recibe_nombre="Responsable",
         bloque_envio=bloque_envio,
         bloque_envio_titulo="Resumen de Compra",
         bloque_pie_izq=[("Estado", "En revisión")],
         bloque_pie_der=[("Total de ítems", str(len(items)))],
-        observaciones_pie=observaciones,
         departamento="Departamento de Compras",
         usuario_pie=f"Usuario {usuario_logueado}" if usuario_logueado else "Usuario",
         columnas_multilinea={0, 5},
+        layout_compacto=True,
     )
 
     with get_sqlite_connection() as conn:
@@ -14070,7 +14065,10 @@ def generar_pdf_remito(
     departamento: str = "Departamento de Almacen",
     usuario_pie: str = "",
     columnas_multilinea: set[int] | None = None,
+    layout_compacto: bool = False,
 ):
+    # layout_compacto: resumen con ajuste de línea, tabla en 8pt, salto de página por alto
+    # disponible real y pie inmediatamente después de la última fila (Solicitud de Compras).
     columnas = columnas or [("Producto", 40), ("Cantidad", 250), ("Series", 330), ("Proyecto", 470)]
     columnas_multilinea = columnas_multilinea or set()
     try:
@@ -14159,7 +14157,63 @@ def generar_pdf_remito(
         c.drawString(40, y, f"{k}: {v}")
         y -= 14
 
-    if bloque_envio:
+    def _partir_texto(texto, ancho_disponible, fuente, tamano, ancho_primera=None):
+        # Ajuste por palabras; una palabra más ancha que el renglón se corta por caracteres.
+        palabras = str(texto or "").split()
+        if not palabras:
+            return [""]
+        lineas, actual = [], ""
+
+        def limite_actual():
+            return ancho_primera if (ancho_primera is not None and not lineas) else ancho_disponible
+
+        for palabra in palabras:
+            candidata = f"{actual} {palabra}".strip()
+            if c.stringWidth(candidata, fuente, tamano) <= limite_actual():
+                actual = candidata
+                continue
+            if actual:
+                lineas.append(actual)
+                actual = ""
+            while c.stringWidth(palabra, fuente, tamano) > limite_actual():
+                corte = 1
+                while corte < len(palabra) and c.stringWidth(palabra[:corte + 1], fuente, tamano) <= limite_actual():
+                    corte += 1
+                lineas.append(palabra[:corte])
+                palabra = palabra[corte:]
+            actual = palabra
+        if actual:
+            lineas.append(actual)
+        return lineas
+
+    if bloque_envio and layout_compacto:
+        y -= 2
+        c.setFont("Helvetica-Bold", 10)
+        c.drawString(40, y, bloque_envio_titulo or "Datos")
+        y -= 13
+        tam, interlinea = 9, 11
+        x_ini, x_fin = 40, ancho - 40
+        for k, v in bloque_envio:
+            rotulo = f"{k}: "
+            ancho_rotulo = c.stringWidth(rotulo, "Helvetica-Bold", tam)
+            partes = [p.strip() for p in str(v or "").split("\n") if p.strip()] or [""]
+            c.setFont("Helvetica-Bold", tam)
+            c.drawString(x_ini, y, rotulo)
+            if len(partes) == 1:
+                lineas = _partir_texto(partes[0], x_fin - x_ini, "Helvetica", tam, x_fin - x_ini - ancho_rotulo)
+                c.setFont("Helvetica", tam)
+                for idx, linea in enumerate(lineas):
+                    c.drawString(x_ini + (ancho_rotulo if idx == 0 else 0), y, linea)
+                    y -= interlinea
+            else:
+                y -= interlinea
+                c.setFont("Helvetica", tam)
+                for parte in partes:
+                    for idx, linea in enumerate(_partir_texto("• " + parte, x_fin - x_ini - 18, "Helvetica", tam)):
+                        c.drawString(x_ini + (10 if idx == 0 else 18), y, linea)
+                        y -= interlinea
+        y -= 6
+    elif bloque_envio:
         y -= 2
         c.setFont("Helvetica-Bold", 10)
         c.drawString(40, y, bloque_envio_titulo or "Datos")
@@ -14180,31 +14234,26 @@ def generar_pdf_remito(
             c.drawString(x_der, y_base_envio - (idx * 12), f"{k}: {v}")
         y = y_base_envio - (max(len(filas_izq), len(filas_der)) * 12) - 10
 
-    y -= 6
-    c.setFont("Helvetica-Bold", 10)
-    for titulo_columna, posicion in columnas:
-        c.drawString(posicion, y, titulo_columna)
-    y -= 12
-    c.line(40, y, ancho - 40, y)
-    y -= 12
+    tam_cab_tabla = 9 if layout_compacto else 10
+    tam_tabla = 8 if layout_compacto else 9
+    alto_linea = 10 if layout_compacto else 12
+    margen_inferior = 40 if layout_compacto else 280
 
-    c.setFont("Helvetica", 9)
+    def dibujar_cabecera_tabla(y_cab):
+        c.setFont("Helvetica-Bold", tam_cab_tabla)
+        for titulo_columna, posicion in columnas:
+            c.drawString(posicion, y_cab, titulo_columna)
+        y_cab -= alto_linea
+        c.line(40, y_cab, ancho - 40, y_cab)
+        y_cab -= alto_linea + (1 if layout_compacto else 0)
+        c.setFont("Helvetica", tam_tabla)
+        return y_cab
+
+    y -= 6
+    y = dibujar_cabecera_tabla(y)
 
     def dividir_en_lineas(texto, ancho_disponible):
-        palabras = str(texto or "").split()
-        if not palabras:
-            return [""]
-        lineas, linea_actual = [], ""
-        for palabra in palabras:
-            candidata = f"{linea_actual} {palabra}".strip()
-            if not linea_actual or c.stringWidth(candidata, "Helvetica", 9) <= ancho_disponible:
-                linea_actual = candidata
-            else:
-                lineas.append(linea_actual)
-                linea_actual = palabra
-        if linea_actual:
-            lineas.append(linea_actual)
-        return lineas
+        return _partir_texto(texto, ancho_disponible, "Helvetica", tam_tabla)
 
     for fila in detalle:
         lineas_por_columna = []
@@ -14217,24 +14266,38 @@ def generar_pdf_remito(
                 limite = 14 if idx == 0 else 32
                 lineas_por_columna.append([str(valor)[:limite]])
 
-        alto_fila = max(len(lineas) for lineas in lineas_por_columna) * 12
-        if y - alto_fila < 280:
+        alto_fila = max(len(lineas) for lineas in lineas_por_columna) * alto_linea
+        if y - alto_fila < margen_inferior:
             dibujar_usuario_pie()
             c.showPage()
-            y = alto - 40
-            c.setFont("Helvetica-Bold", 10)
-            for titulo_columna, posicion in columnas:
-                c.drawString(posicion, y, titulo_columna)
-            y -= 12
-            c.line(40, y, ancho - 40, y)
-            y -= 12
-            c.setFont("Helvetica", 9)
+            y = dibujar_cabecera_tabla(alto - 40)
         for idx, (_, posicion) in enumerate(columnas):
             for linea_idx, linea in enumerate(lineas_por_columna[idx]):
-                c.drawString(posicion, y - (linea_idx * 12), linea)
+                c.drawString(posicion, y - (linea_idx * alto_linea), linea)
         y -= alto_fila
 
+    if layout_compacto:
+        filas_pie = max(len(bloque_pie_izq or []), len(bloque_pie_der or []))
+        if filas_pie:
+            y += alto_linea - 4
+            c.line(40, y, ancho - 40, y)
+            y -= 16
+            if y - (filas_pie - 1) * 14 < margen_inferior:
+                dibujar_usuario_pie()
+                c.showPage()
+                y = alto - 50
+            c.setFont("Helvetica-Bold", 10)
+            for idx, (k, v) in enumerate(bloque_pie_izq or []):
+                c.drawString(40, y - (idx * 14), f"{k}: {v}")
+            for idx, (k, v) in enumerate(bloque_pie_der or []):
+                c.drawString(320, y - (idx * 14), f"{k}: {v}")
+            y -= filas_pie * 14
+        incluir_firmas = False
+        observaciones_pie = ""
+
     y_bloque_pie = 185
+    if layout_compacto:
+        bloque_pie_izq = bloque_pie_der = None
     if bloque_pie_izq or bloque_pie_der:
         c.setFont("Helvetica", 11)
         fila_alt = 15
